@@ -19,7 +19,10 @@ export default function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [termH, setTermH] = useState(180);
   const [wsConnected, setWsConnected] = useState(true);
-  const [col, setCol] = useState({ chat: false, sessions: false, files: false, editor: false, term: false });
+  const [col, setCol] = useState(() => {
+    try { return { chat: false, sessions: false, files: false, editor: false, term: false, ...JSON.parse(localStorage.getItem('panel-col') || '{}') }; }
+    catch { return { chat: false, sessions: false, files: false, editor: false, term: false }; }
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatW, setChatW] = useState(() => Number(localStorage.getItem('chatW')) || 580);
@@ -27,12 +30,15 @@ export default function App() {
   const [sessW, setSessW] = useState(() => Number(localStorage.getItem('sessW')) || 180);
   const toggle = (k: keyof typeof col) => setCol((c) => ({ ...c, [k]: !c[k] }));
 
-  // persist panel sizes
+  // persist panel sizes + collapse state
   useEffect(() => {
     localStorage.setItem('chatW', String(chatW));
     localStorage.setItem('filesW', String(filesW));
     localStorage.setItem('sessW', String(sessW));
   }, [chatW, filesW, sessW]);
+  useEffect(() => {
+    localStorage.setItem('panel-col', JSON.stringify(col));
+  }, [col]);
 
   // keyboard shortcuts
   useEffect(() => {
@@ -148,7 +154,7 @@ export default function App() {
           {col.term ? (
             <CollapseStrip label="Terminal" onExpand={() => toggle('term')} />
           ) : (
-            <ErrorBoundary name="terminal"><TerminalPanel key={workspace} height={termH} onCollapse={() => toggle('term')} /></ErrorBoundary>
+            <ErrorBoundary name="terminal"><TerminalPanel key={workspace} height={termH} workspace={workspace} onCollapse={() => toggle('term')} /></ErrorBoundary>
           )}
         </div>
       </div>

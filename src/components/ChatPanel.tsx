@@ -295,6 +295,25 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
 
   const clear = () => { sendWS({ type: 'chat-new' }); };
 
+  const exportChat = () => {
+    const md = items.map((it) => {
+      switch (it.kind) {
+        case 'user': return `## You\n\n${it.text}`;
+        case 'agent-text': return it.text;
+        case 'thought': return `> _thinking:_ ${it.text.slice(0, 400)}`;
+        case 'tool': return `- tool: ${it.title}${it.detail ? ` — \`${it.detail}\`` : ''} (${it.status || 'pending'})`;
+        case 'plan': return `**Plan**\n${it.entries.map((e: any) => `- ${e.content || e.title || ''}`).join('\n')}`;
+        case 'error': return `**Error:** ${it.text}`;
+      }
+    }).filter(Boolean).join('\n\n');
+    const blob = new Blob([`# Chat export\n\n${md}\n`], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `chat-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
   return (
     <div className="chat-panel">
       <div className="chat-header">
@@ -310,12 +329,24 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
           <select value={mode} onChange={(e) => setMode(e.target.value)} title="Session mode">
             {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
           </select>
+          <button className="icon-btn" onClick={exportChat} title="Export chat as markdown">⤓</button>
           <button className="icon-btn" onClick={clear} title="New chat">＋</button>
           {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide chat">–</button>}
         </div>
       </div>
       <div className="chat-messages">
-        {items.length === 0 && <div className="chat-empty">Ask Harness to build or edit code in the workspace.</div>}
+        {items.length === 0 && (
+          <div className="chat-empty">
+            <div className="empty-logo">◇</div>
+            <div className="empty-title">Ask Harness to build or edit code</div>
+            <div className="empty-sub">in this chat's own workspace</div>
+            <div className="chat-suggestions">
+              {['Explain what this workspace contains', 'Create a hello world file', 'Review my recent edits'].map((s) => (
+                <button key={s} className="suggestion" onClick={() => { setInput(s); inputRef.current?.focus(); }}>{s}</button>
+              ))}
+            </div>
+          </div>
+        )}
         {items.map((it, i) => (
           <ChatItem
             key={i}

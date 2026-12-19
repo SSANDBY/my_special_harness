@@ -1,12 +1,73 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { sendWS, subscribeWS } from '../socket';
 
-export default function TerminalPanel({ height, onCollapse }: { height: number; onCollapse?: () => void }) {
+interface TermTab { id: number; label: string }
+
+export default function TerminalPanel({ height, workspace, onCollapse }: { height: number; workspace?: string; onCollapse?: () => void }) {
+  const [tabs, setTabs] = useState<TermTab[]>([{ id: 1, label: 'Terminal 1' }]);
+  const [active, setActive] = useState(1);
+  const nextId = useRef(2);
+
+  const addTab = () => {
+    const id = nextId.current++;
+    setTabs((t) => [...t, { id, label: `Terminal ${t.length + 1}` }]);
+    setActive(id);
+  };
+  const closeTab = (id: number) => {
+    setTabs((t) => {
+      const next = t.filter((x) => x.id !== id);
+      if (next.length === 0) next.push({ id: nextId.current++, label: 'Terminal 1' });
+      return next;
+    });
+    setActive((a) => (a === id ? tabs.find((x) => x.id !== id)?.id ?? tabs[0].id : a));
+  };
+
+  const dirName = workspace ? workspace.split('/').filter(Boolean).pop() || workspace : '';
+
+  return (
+    <div className="terminal-panel" style={{ height }}>
+      <div className="term-header">
+        <span className="term-title">
+          <span className="term-dots"><i /><i /><i /></span>
+          Terminal{dirName ? <span className="term-path" title={workspace}>· {dirName}</span> : ''}
+        </span>
+        <span className="term-header-right">
+          {onCollapse && <button className="term-collapse" onClick={onCollapse} title="Hide terminal">–</button>}
+        </span>
+      </div>
+      {tabs.length > 1 && (
+        <div className="term-tabs">
+          {tabs.map((t) => (
+            <div
+              key={t.id}
+              className={`term-tab${t.id === active ? ' on' : ''}`}
+              onClick={() => setActive(t.id)}
+            >
+              {t.label}
+              <span className="term-tab-close" onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</span>
+            </div>
+          ))}
+          <button className="term-tab-add" onClick={addTab} title="New terminal">+</button>
+        </div>
+      )}
+      {tabs.length === 1 && (
+        <button className="term-tab-add term-tab-add-single" onClick={addTab} title="New terminal">+ terminal</button>
+      )}
+      <div className="terminal-inner">
+        {tabs.map((t) => (
+          <TermView key={t.id} hidden={t.id !== active} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TermView({ hidden }: { hidden: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
 
   useEffect(() => {
     const term = new Terminal({
@@ -25,10 +86,11 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
       },
     });
     const fit = new FitAddon();
+    fitRef.current = fit;
     term.loadAddon(fit);
     term.open(ref.current!);
-    fit.fit();
-    termRef.current = term;
+    if (ref.current!.offsetWidth > 0) fit.fit();
+    term.write('Welcome to Ultimate Harness terminal\r\n');
 
     sendWS({ type: 'term-create' });
     let myId = '';
@@ -40,7 +102,9 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
 
     term.onResize(({ cols, rows }) => sendWS({ type: 'term-resize', id: myId, cols, rows }));
     const dataSub = term.onData((d) => sendWS({ type: 'term-in', id: myId, data: d }));
-    const ro = new ResizeObserver(() => fit.fit());
+    const ro = new ResizeObserver(() => {
+      if (ref.current && ref.current.offsetWidth > 0) fit.fit();
+    });
     ro.observe(ref.current!);
     return () => {
       try { off(); } catch (e) { console.warn('ws unsub failed', e); }
@@ -51,13 +115,13 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
     };
   }, []);
 
-  return (
-    <div className="terminal-panel" style={{ height }}>
-      <div className="term-header">
-        <span className="term-title"><span className="term-dots"><i /><i /><i /></span>Terminal</span>
-        {onCollapse && <button className="term-collapse" onClick={onCollapse} title="Hide terminal">–</button>}
-      </div>
-      <div ref={ref} className="terminal-inner" />
-    </div>
-  );
+  // refit when tab becomes visible again
+  useEffect(() => {
+    if (!hidden) requestAnimationFrame(() => {
+      if (ref.current && ref.current.offsetWidth > 0) fitRef.current?.fit();
+    });
+  }, [hidden]);
+
+  return <div ref={ref} className="term-view" style={{ display: hidden ? 'none' : 'block' }} />;
 }
+
