@@ -5,6 +5,7 @@ import FileTree from './components/FileTree';
 import EditorArea from './components/EditorArea';
 import TerminalPanel from './components/TerminalPanel';
 import WorkspacePicker from './components/WorkspacePicker';
+import SettingsPanel from './components/SettingsPanel';
 import ErrorBoundary from './ErrorBoundary';
 import { onWSStatus } from './socket';
 import './App.css';
@@ -16,6 +17,7 @@ export default function App() {
   const [termH, setTermH] = useState(180);
   const [wsConnected, setWsConnected] = useState(true);
   const [col, setCol] = useState({ chat: false, sessions: false, files: false, editor: false, term: false });
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const toggle = (k: keyof typeof col) => setCol((c) => ({ ...c, [k]: !c[k] }));
 
   useEffect(() => {
@@ -42,7 +44,11 @@ export default function App() {
           {workspace || '…'}
         </button>
         {pickerOpen && <WorkspacePicker current={workspace} onPick={pickWorkspace} onClose={() => setPickerOpen(false)} />}
-        <span className={`ws-dot ${wsConnected ? 'on' : 'off'}`} title={wsConnected ? 'connected' : 'reconnecting…'} />
+        <span className="topbar-right">
+          <button className="icon-btn topbar-gear" onClick={() => setSettingsOpen((v) => !v)} title="API keys & settings">⚙</button>
+          <span className={`ws-dot ${wsConnected ? 'on' : 'off'}`} title={wsConnected ? 'connected' : 'reconnecting…'} />
+        </span>
+        {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       </div>
       <div className="main">
         <div

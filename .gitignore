@@ -26,3 +26,4 @@ dist-ssr
 # IDE runtime state
 .devin-ide-tombstones.json
 workspace/
+.ultimate-harness-keys.json

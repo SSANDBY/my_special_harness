@@ -15,10 +15,22 @@ const PORT = process.env.PORT || 8787;
 
 await fsp.mkdir(WORKSPACE, { recursive: true });
 
+// User-provided API keys — stored locally, injected into process env
+const KEYS_FILE = path.join(ROOT, '.ultimate-harness-keys.json');
+let apiKeys = {};
+try { apiKeys = JSON.parse(await fsp.readFile(KEYS_FILE, 'utf8')); } catch {}
+for (const [k, v] of Object.entries(apiKeys)) {
+  if (process.env[k] === undefined) process.env[k] = v;
+}
+async function saveKeys() {
+  try { await fsp.writeFile(KEYS_FILE, JSON.stringify(apiKeys, null, 2), { mode: 0o600 }); } catch {}
+}
+const KEY_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 const app = express();
 app.use(express.json({ limit: '20mb' }));
 
-const IGNORE = new Set(['node_modules', '.git', 'dist', '.next', '.vite', 'coverage']);
+const IGNORE = new Set(['node_modules', '.git', 'dist', '.next', '.vite', 'coverage', '.ultimate-harness-keys.json']);
 
 function safePath(rel) {
   const p = path.resolve(WORKSPACE, rel || '.');
@@ -143,6 +155,34 @@ app.get('/api/git', (_req, res) => {
       res.json({ git: true, branch: stdout.trim(), changed });
     });
   });
+});
+
+// ---- API keys ----
+app.get('/api/keys', (_req, res) => {
+  res.json(Object.entries(apiKeys).map(([name, value]) => ({
+    name,
+    masked: value.length <= 4 ? '••••' : `••••${value.slice(-4)}`,
+  })));
+});
+
+app.post('/api/keys', async (req, res) => {
+  const { name, value } = req.body || {};
+  const n = String(name || '').trim();
+  if (!KEY_NAME_RE.test(n)) return res.status(400).json({ error: 'name must be env-style, e.g. OPENAI_API_KEY' });
+  if (typeof value !== 'string' || !value.trim()) return res.status(400).json({ error: 'value required' });
+  apiKeys[n] = value.trim();
+  process.env[n] = apiKeys[n];
+  await saveKeys();
+  res.json({ ok: true });
+});
+
+app.delete('/api/keys/:name', async (req, res) => {
+  const n = String(req.params.name || '');
+  if (!(n in apiKeys)) return res.status(404).json({ error: 'not found' });
+  delete apiKeys[n];
+  delete process.env[n];
+  await saveKeys();
+  res.json({ ok: true });
 });
 
 // ---- HTTP + WS server ----
