@@ -38,6 +38,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const userTextIdx = useRef(-1);
   const toolIdx = useRef(new Map<string, number>());
   const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   // per-chat message history, keyed by chat key
   const histories = useRef(new Map<string, Item[]>(Object.entries(boot.current!.map)));
   const prevBucket = useRef<string>(boot.current!.active ?? '__none');
@@ -185,16 +186,28 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
     sendWS({ type: 'watch', enabled: next });
   };
 
-  const send = () => {
-    const prompt = input.trim();
-    if (!prompt || running) return;
-    setInput('');
+  const dispatch = (prompt: string) => {
+    if (running) return;
     textIdx.current = -1;
     thoughtIdx.current = -1;
     toolIdx.current.clear();
     patch((c) => c.push({ kind: 'user', text: prompt }));
     sendWS({ type: 'chat', prompt, mode });
   };
+
+  const send = () => {
+    const prompt = input.trim();
+    if (!prompt) return;
+    setInput('');
+    dispatch(prompt);
+  };
+
+  const editMsg = (text: string) => {
+    setInput(text);
+    inputRef.current?.focus();
+  };
+
+  const retryMsg = (text: string) => dispatch(text);
 
   const clear = () => { sendWS({ type: 'chat-new' }); };
 
@@ -219,11 +232,19 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
       </div>
       <div className="chat-messages">
         {items.length === 0 && <div className="chat-empty">Ask Harness to build or edit code in the workspace.</div>}
-        {items.map((it, i) => <ChatItem key={i} item={it} />)}
+        {items.map((it, i) => (
+          <ChatItem
+            key={i}
+            item={it}
+            onEdit={it.kind === 'user' ? () => editMsg(it.text) : undefined}
+            onRetry={it.kind === 'user' ? () => retryMsg(it.text) : undefined}
+          />
+        ))}
         <div ref={bottomRef} />
       </div>
       <div className="chat-input">
         <textarea
+          ref={inputRef}
           value={input}
           placeholder={running ? 'Harness is working…' : 'Ask Harness to do something…'}
           onChange={(e) => setInput(e.target.value)}
@@ -249,40 +270,67 @@ function summarizeOutput(raw: any): string {
   return s.slice(0, 300);
 }
 
-function ChatItem({ item }: { item: Item }) {
-  switch (item.kind) {
-    case 'user':
-      return <div className="msg msg-user"><pre>{item.text}</pre></div>;
-    case 'agent-text':
-      return <div className="msg msg-agent">{renderMarkdown(item.text)}</div>;
-    case 'thought':
-      return (
-        <details className="thought" open={item.open}>
-          <summary>thinking</summary>
-          <pre>{item.text}</pre>
-        </details>
-      );
-    case 'tool':
-      return (
-        <div className={`tool-card status-${item.status || 'pending'}`}>
-          <span className="tool-icon">{toolIcon(item.toolKind)}</span>
-          <span className="tool-title">{item.title}</span>
-          {item.detail && <span className="tool-detail" title={item.detail}>{item.detail}</span>}
-          <span className="tool-status">{item.status || ''}</span>
-        </div>
-      );
-    case 'plan':
-      return (
-        <div className="plan-card">
-          <div className="plan-title">Plan</div>
-          {item.entries.map((e: any, i: number) => (
-            <div key={i} className="plan-entry">{statusIcon(e.status)} {e.content || e.title || ''}</div>
-          ))}
-        </div>
-      );
-    case 'error':
-      return <div className="msg msg-error"><pre>{item.text}</pre></div>;
-  }
+function ChatItem({ item, onEdit, onRetry }: { item: Item; onEdit?: () => void; onRetry?: () => void }) {
+  const copyText =
+    item.kind === 'user' || item.kind === 'agent-text' || item.kind === 'thought' || item.kind === 'error'
+      ? item.text : null;
+  const inner = (() => {
+    switch (item.kind) {
+      case 'user':
+        return <div className="msg msg-user"><pre>{item.text}</pre></div>;
+      case 'agent-text':
+        return <div className="msg msg-agent">{renderMarkdown(item.text)}</div>;
+      case 'thought':
+        return (
+          <details className="thought" open={item.open}>
+            <summary>thinking</summary>
+            <pre>{item.text}</pre>
+          </details>
+        );
+      case 'tool':
+        return (
+          <div className={`tool-card status-${item.status || 'pending'}`}>
+            <span className="tool-icon">{toolIcon(item.toolKind)}</span>
+            <span className="tool-title">{item.title}</span>
+            {item.detail && <span className="tool-detail" title={item.detail}>{item.detail}</span>}
+            <span className="tool-status">{item.status || ''}</span>
+          </div>
+        );
+      case 'plan':
+        return (
+          <div className="plan-card">
+            <div className="plan-title">Plan</div>
+            {item.entries.map((e: any, i: number) => (
+              <div key={i} className="plan-entry">{statusIcon(e.status)} {e.content || e.title || ''}</div>
+            ))}
+          </div>
+        );
+      case 'error':
+        return <div className="msg msg-error"><pre>{item.text}</pre></div>;
+    }
+  })();
+  return (
+    <div className="msg-wrap">
+      {inner}
+      <MsgActions text={copyText} onEdit={onEdit} onRetry={onRetry} />
+    </div>
+  );
+}
+
+function MsgActions({ text, onEdit, onRetry }: { text: string | null; onEdit?: () => void; onRetry?: () => void }) {
+  const [copied, setCopied] = useState(false);
+  if (text == null && !onEdit && !onRetry) return null;
+  const copy = async () => {
+    if (text == null) return;
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1200); } catch {}
+  };
+  return (
+    <div className="msg-actions">
+      {text != null && <button title="Copy" onClick={copy}>{copied ? '✓' : '⧉'}</button>}
+      {onEdit && <button title="Edit & resend" onClick={onEdit}>✎</button>}
+      {onRetry && <button title="Retry" onClick={onRetry}>↻</button>}
+    </div>
+  );
 }
 
 // ---- lightweight markdown rendering for agent messages ----
