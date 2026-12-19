@@ -99,6 +99,20 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
 
   const activeFile = tabs.find((t) => t.path === active);
 
+  // global Ctrl+S → save active file
+  const tabsRef = useRef(tabs);
+  const activeRef = useRef(active);
+  tabsRef.current = tabs;
+  activeRef.current = active;
+  useEffect(() => {
+    const h = () => {
+      const f = tabsRef.current.find((t) => t.path === activeRef.current);
+      if (f) save(f);
+    };
+    window.addEventListener('ide-save', h);
+    return () => window.removeEventListener('ide-save', h);
+  }, []);
+
   return (
     <div className="editor-area">
       <div className="tab-bar">
