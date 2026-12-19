@@ -1,0 +1,359 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { sendWS, subscribeWS } from '../socket';
+
+type Item =
+  | { kind: 'user'; text: string }
+  | { kind: 'agent-text'; text: string }
+  | { kind: 'thought'; text: string; open: boolean }
+  | { kind: 'tool'; id: string; title: string; toolKind?: string; status?: string; detail?: string }
+  | { kind: 'plan'; entries: any[] }
+  | { kind: 'error'; text: string };
+
+const MODES = [
+  { id: 'bypass', label: 'Bypass' },
+  { id: 'smart', label: 'Smart' },
+  { id: 'accept-edits', label: 'Code' },
+  { id: 'plan', label: 'Plan' },
+  { id: 'ask', label: 'Ask' },
+];
+
+export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
+  // restore cached history from localStorage (server replay covers restarts)
+  const boot = useRef<{ active?: string; map: Record<string, Item[]> } | null>(null);
+  if (boot.current === null) {
+    try {
+      const s = JSON.parse(localStorage.getItem('ide-chat-state') || 'null');
+      boot.current = s && typeof s === 'object' ? { active: s.active, map: s.map ?? {} } : { map: {} };
+    } catch { boot.current = { map: {} }; }
+  }
+  const [items, setItems] = useState<Item[]>(() => (boot.current!.active ? boot.current!.map[boot.current!.active] ?? [] : []));
+  const [input, setInput] = useState('');
+  const [running, setRunning] = useState(false);
+  const [mode, setMode] = useState('bypass');
+  const [usage, setUsage] = useState<{ used: number; size: number } | null>(null);
+  const [watch, setWatch] = useState(() => localStorage.getItem('watch') !== 'off');
+  const textIdx = useRef(-1);
+  const thoughtIdx = useRef(-1);
+  const userTextIdx = useRef(-1);
+  const toolIdx = useRef(new Map<string, number>());
+  const bottomRef = useRef<HTMLDivElement>(null);
+  // per-chat message history, keyed by chat key
+  const histories = useRef(new Map<string, Item[]>(Object.entries(boot.current!.map)));
+  const prevBucket = useRef<string>(boot.current!.active ?? '__none');
+
+  const patch = (fn: (copy: Item[]) => void) => setItems((m) => { const c = [...m]; fn(c); return c; });
+
+  useEffect(() => {
+    const unsub = subscribeWS((msg) => {
+      if (msg.type === 'acp-event') {
+        const u = msg.event;
+        if (u.sessionUpdate !== 'user_message_chunk') userTextIdx.current = -1;
+        switch (u.sessionUpdate) {
+          case 'user_message_chunk': {
+            if (!msg.replay) break;
+            const t = u.content?.text ?? '';
+            patch((c) => {
+              if (userTextIdx.current >= 0 && c[userTextIdx.current]?.kind === 'user') {
+                (c[userTextIdx.current] as any).text += t;
+              } else {
+                userTextIdx.current = c.length;
+                c.push({ kind: 'user', text: t });
+              }
+            });
+            break;
+          }
+          case 'agent_message_chunk': {
+            const t = u.content?.text ?? '';
+            patch((c) => {
+              if (thoughtIdx.current >= 0 && c[thoughtIdx.current]) (c[thoughtIdx.current] as any).open = false;
+              if (textIdx.current >= 0 && c[textIdx.current]) {
+                (c[textIdx.current] as any).text += t;
+              } else {
+                textIdx.current = c.length;
+                c.push({ kind: 'agent-text', text: t });
+              }
+            });
+            break;
+          }
+          case 'agent_thought_chunk': {
+            const t = u.content?.text ?? '';
+            patch((c) => {
+              if (thoughtIdx.current >= 0 && c[thoughtIdx.current]) {
+                (c[thoughtIdx.current] as any).text += t;
+              } else {
+                thoughtIdx.current = c.length;
+                c.push({ kind: 'thought', text: t, open: true });
+              }
+            });
+            break;
+          }
+          case 'tool_call': {
+            const id = u.toolCallId ?? `t${toolIdx.current.size}`;
+            patch((c) => {
+              toolIdx.current.set(id, c.length);
+              c.push({
+                kind: 'tool', id,
+                title: u.title ?? u.kind ?? 'tool',
+                toolKind: u.kind, status: u.status,
+                detail: summarizeInput(u.rawInput),
+              });
+            });
+            break;
+          }
+          case 'tool_call_update': {
+            const id = u.toolCallId;
+            const idx = id ? toolIdx.current.get(id) : undefined;
+            if (idx !== undefined) {
+              patch((c) => {
+                const it = c[idx] as any;
+                if (u.status) it.status = u.status;
+                if (u.title) it.title = u.title;
+                if (u.rawOutput) it.detail = summarizeOutput(u.rawOutput);
+              });
+            }
+            break;
+          }
+          case 'plan':
+            patch((c) => c.push({ kind: 'plan', entries: u.entries ?? [] }));
+            break;
+          case 'usage_update':
+            if (u.used != null && u.size) setUsage({ used: u.used, size: u.size });
+            break;
+        }
+      } else if (msg.type === 'chat-list') {
+        const nk = msg.active ?? null;
+        const prev = prevBucket.current;
+        if (nk !== prev) {
+          prevBucket.current = nk ?? '__none';
+          setItems((cur) => {
+            const hadPrev = !!prev && prev !== '__none';
+            if (hadPrev) histories.current.set(prev, cur);
+            const saved = (nk && histories.current.get(nk)) || [];
+            // no previous chat (first message ever): keep current items —
+            // they belong to the chat the server just created
+            return hadPrev ? saved : [...saved, ...cur];
+          });
+          textIdx.current = -1;
+          thoughtIdx.current = -1;
+          userTextIdx.current = -1;
+          toolIdx.current.clear();
+          setUsage(null);
+        }
+      } else if (msg.type === 'watch-state') {
+        setWatch(msg.enabled);
+      } else if (msg.type === 'chat-status') {
+        setRunning(msg.status === 'running');
+      } else if (msg.type === 'chat-done' || msg.type === 'chat-error') {
+        textIdx.current = -1;
+        thoughtIdx.current = -1;
+        userTextIdx.current = -1;
+        toolIdx.current.clear();
+        if (msg.type === 'chat-error') patch((c) => c.push({ kind: 'error', text: msg.error }));
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [items]);
+
+  // persist rendered history to localStorage (debounced, trimmed)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const map: Record<string, Item[]> = {};
+        for (const [k, v] of histories.current) map[k] = trimItems(v);
+        map[prevBucket.current] = trimItems(items);
+        localStorage.setItem('ide-chat-state', JSON.stringify({ active: prevBucket.current, map }));
+      } catch { /* storage full */ }
+    }, 800);
+    return () => clearTimeout(t);
+  }, [items]);
+
+  // sync watch preference with server on mount
+  useEffect(() => {
+    const w = localStorage.getItem('watch') !== 'off';
+    sendWS({ type: 'watch', enabled: w });
+  }, []);
+
+  const toggleWatch = () => {
+    const next = !watch;
+    setWatch(next);
+    localStorage.setItem('watch', next ? 'on' : 'off');
+    sendWS({ type: 'watch', enabled: next });
+  };
+
+  const send = () => {
+    const prompt = input.trim();
+    if (!prompt || running) return;
+    setInput('');
+    textIdx.current = -1;
+    thoughtIdx.current = -1;
+    toolIdx.current.clear();
+    patch((c) => c.push({ kind: 'user', text: prompt }));
+    sendWS({ type: 'chat', prompt, mode });
+  };
+
+  const clear = () => { sendWS({ type: 'chat-new' }); };
+
+  return (
+    <div className="chat-panel">
+      <div className="chat-header">
+        <span>Harness{usage ? ` · ctx ${Math.round((usage.used / usage.size) * 100)}%` : ''}</span>
+        <div className="chat-header-right">
+          <button
+            className={`icon-btn watch-btn ${watch ? 'watch-on' : ''}`}
+            onClick={toggleWatch}
+            title={watch ? 'Watch mode: Harness reviews your edits automatically' : 'Watch mode off'}
+          >
+            {watch ? '◉' : '○'}
+          </button>
+          <select value={mode} onChange={(e) => setMode(e.target.value)} title="Session mode">
+            {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+          <button className="icon-btn" onClick={clear} title="New chat">＋</button>
+          {onCollapse && <button className="icon-btn" onClick={onCollapse} title="Hide chat">–</button>}
+        </div>
+      </div>
+      <div className="chat-messages">
+        {items.length === 0 && <div className="chat-empty">Ask Harness to build or edit code in the workspace.</div>}
+        {items.map((it, i) => <ChatItem key={i} item={it} />)}
+        <div ref={bottomRef} />
+      </div>
+      <div className="chat-input">
+        <textarea
+          value={input}
+          placeholder={running ? 'Harness is working…' : 'Ask Harness to do something…'}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+          rows={2}
+        />
+        <button onClick={send} disabled={running || !input.trim()}>{running ? '…' : 'Send'}</button>
+      </div>
+    </div>
+  );
+}
+
+function summarizeInput(raw: any): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.slice(0, 200);
+  const s = raw.file_path || raw.path || raw.command || raw.query || raw.pattern || raw.url || '';
+  return String(s).slice(0, 200);
+}
+
+function summarizeOutput(raw: any): string {
+  if (raw == null) return '';
+  const s = typeof raw === 'string' ? raw : JSON.stringify(raw);
+  return s.slice(0, 300);
+}
+
+function ChatItem({ item }: { item: Item }) {
+  switch (item.kind) {
+    case 'user':
+      return <div className="msg msg-user"><pre>{item.text}</pre></div>;
+    case 'agent-text':
+      return <div className="msg msg-agent">{renderMarkdown(item.text)}</div>;
+    case 'thought':
+      return (
+        <details className="thought" open={item.open}>
+          <summary>thinking</summary>
+          <pre>{item.text}</pre>
+        </details>
+      );
+    case 'tool':
+      return (
+        <div className={`tool-card status-${item.status || 'pending'}`}>
+          <span className="tool-icon">{toolIcon(item.toolKind)}</span>
+          <span className="tool-title">{item.title}</span>
+          {item.detail && <span className="tool-detail" title={item.detail}>{item.detail}</span>}
+          <span className="tool-status">{item.status || ''}</span>
+        </div>
+      );
+    case 'plan':
+      return (
+        <div className="plan-card">
+          <div className="plan-title">Plan</div>
+          {item.entries.map((e: any, i: number) => (
+            <div key={i} className="plan-entry">{statusIcon(e.status)} {e.content || e.title || ''}</div>
+          ))}
+        </div>
+      );
+    case 'error':
+      return <div className="msg msg-error"><pre>{item.text}</pre></div>;
+  }
+}
+
+// ---- lightweight markdown rendering for agent messages ----
+function renderMarkdown(text: string): ReactNode {
+  const segs: { code: boolean; lang: string; text: string }[] = [];
+  const re = /```(\w*)\n?([\s\S]*?)```/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) segs.push({ code: false, lang: '', text: text.slice(last, m.index) });
+    segs.push({ code: true, lang: m[1] || '', text: m[2].replace(/\n$/, '') });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) segs.push({ code: false, lang: '', text: text.slice(last) });
+  return segs.map((s, i) => (s.code
+    ? <pre key={i} className="md-code"><code>{s.text}</code></pre>
+    : <div key={i} className="md-flow">{renderBlocks(s.text)}</div>));
+}
+
+function renderBlocks(text: string): ReactNode {
+  const out: ReactNode[] = [];
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) {
+      out.push(<div key={out.length} className="md-p">{para.map((l, i) => <span key={i}>{i ? <br /> : null}{inline(l)}</span>)}</div>);
+      para = [];
+    }
+  };
+  for (const line of text.split('\n')) {
+    const h = /^(#{1,4})\s+(.*)/.exec(line);
+    const li = /^\s*[-*•]\s+(.*)/.exec(line);
+    const oli = /^(\s*)(\d+)[.)]\s+(.*)/.exec(line);
+    if (h) { flush(); out.push(<div key={out.length} className={`md-h md-h${h[1].length}`}>{inline(h[2])}</div>); }
+    else if (li) { flush(); out.push(<div key={out.length} className="md-li"><span className="md-bullet">•</span>{inline(li[1])}</div>); }
+    else if (oli) { flush(); out.push(<div key={out.length} className="md-li"><span className="md-bullet">{oli[2]}.</span>{inline(oli[3])}</div>); }
+    else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  return out;
+}
+
+function inline(s: string): ReactNode {
+  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]+\))/g).map((part, i) => {
+    if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) {
+      return <code key={i} className="md-code-inline">{part.slice(1, -1)}</code>;
+    }
+    if (part.length > 3 && part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.length > 2 && part.startsWith('*') && part.endsWith('*')) {
+      return <em key={i}>{part.slice(1, -1)}</em>;
+    }
+    const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
+    if (lm) return <a key={i} className="md-link" href={lm[2]} target="_blank" rel="noreferrer">{lm[1]}</a>;
+    return part;
+  });
+}
+
+function trimItems(list: Item[]): Item[] {
+  return list.slice(-150).map((it) => {
+    const c: any = { ...it };
+    if (typeof c.text === 'string') c.text = c.text.slice(0, 8000);
+    if (typeof c.detail === 'string') c.detail = c.detail.slice(0, 2000);
+    return c;
+  });
+}
+
+function toolIcon(kind?: string) {
+  return ({ execute: '▸', read: '≡', edit: '✎', search: '⌕', fetch: '⇄', think: '…' } as Record<string, string>)[kind || ''] ?? '·';
+}
+function statusIcon(s?: string) {
+  return ({ pending: '○', in_progress: '◐', completed: '●' } as Record<string, string>)[s || ''] ?? '○';
+}

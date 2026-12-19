@@ -1,0 +1,578 @@
+import express from 'express';
+import { createServer } from 'http';
+import { WebSocketServer } from 'ws';
+import chokidar from 'chokidar';
+import { spawn, execFile } from 'child_process';
+import pty from 'node-pty';
+import fsp from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = __dirname;
+let WORKSPACE = process.env.WORKSPACE || path.join(ROOT, 'workspace');
+const PORT = process.env.PORT || 8787;
+
+await fsp.mkdir(WORKSPACE, { recursive: true });
+
+const app = express();
+app.use(express.json({ limit: '20mb' }));
+
+const IGNORE = new Set(['node_modules', '.git', 'dist', '.next', '.vite', 'coverage']);
+
+function safePath(rel) {
+  const p = path.resolve(WORKSPACE, rel || '.');
+  if (p !== WORKSPACE && !p.startsWith(WORKSPACE + path.sep)) throw new Error('path escapes workspace');
+  return p;
+}
+
+async function listFiles(dir, base = dir, out = []) {
+  const entries = await fsp.readdir(dir, { withFileTypes: true });
+  for (const e of entries) {
+    if (IGNORE.has(e.name) || e.name.startsWith('.env')) continue;
+    const full = path.join(dir, e.name);
+    const rel = path.relative(base, full);
+    if (e.isDirectory()) { out.push({ path: rel, name: e.name, dir: true }); await listFiles(full, base, out); }
+    else out.push({ path: rel, name: e.name, dir: false });
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+app.get('/api/files', async (_req, res) => {
+  try { res.json(await listFiles(WORKSPACE)); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/file', async (req, res) => {
+  try {
+    const p = safePath(req.query.path);
+    const stat = await fsp.stat(p);
+    if (stat.size > 2_000_000) return res.status(413).json({ error: 'file too large' });
+    res.json({ path: req.query.path, content: await fsp.readFile(p, 'utf8') });
+  } catch (e) { res.status(404).json({ error: e.message }); }
+});
+
+app.put('/api/file', async (req, res) => {
+  try {
+    const p = safePath(req.body.path);
+    await fsp.mkdir(path.dirname(p), { recursive: true });
+    await fsp.writeFile(p, req.body.content ?? '', 'utf8');
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/file', async (req, res) => {
+  try { await fsp.rm(safePath(req.query.path), { recursive: true, force: true }); res.json({ ok: true }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/mkdir', async (req, res) => {
+  try {
+    const p = safePath(req.body.path);
+    if (p === WORKSPACE) throw new Error('cannot create workspace root');
+    await fsp.mkdir(p, { recursive: true });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/rename', async (req, res) => {
+  try {
+    const { from, to } = req.body || {};
+    if (!from || !to) return res.status(400).json({ error: 'from and to required' });
+    const fp = safePath(from);
+    const tp = safePath(to);
+    if (fp === WORKSPACE || tp === WORKSPACE) throw new Error('cannot rename workspace root');
+    await fsp.mkdir(path.dirname(tp), { recursive: true });
+    await fsp.rename(fp, tp);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Directory browser for workspace picker
+app.get('/api/fs-list', async (req, res) => {
+  try {
+    const dir = path.resolve(req.query.path || process.env.HOME || '/');
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    res.json({
+      path: dir,
+      parent: path.dirname(dir) === dir ? null : path.dirname(dir),
+      dirs: entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+        .map((e) => e.name).sort(),
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Content search
+app.get('/api/search', async (req, res) => {
+  const q = String(req.query.q || '');
+  if (!q) return res.json([]);
+  const results = [];
+  const lower = q.toLowerCase();
+  async function walk(dir) {
+    if (results.length >= 100) return;
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (results.length >= 100) return;
+      if (IGNORE.has(e.name) || e.name.startsWith('.')) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { await walk(full); continue; }
+      try {
+        const st = await fsp.stat(full);
+        if (st.size > 500_000) continue;
+        const text = await fsp.readFile(full, 'utf8');
+        const lines = text.split('\n');
+        for (let i = 0; i < lines.length && results.length < 100; i++) {
+          if (lines[i].toLowerCase().includes(lower)) {
+            results.push({ path: path.relative(WORKSPACE, full), line: i + 1, text: lines[i].trim().slice(0, 200) });
+          }
+        }
+      } catch { /* binary etc */ }
+    }
+  }
+  await walk(WORKSPACE);
+  res.json(results);
+});
+
+// Git status
+app.get('/api/git', (_req, res) => {
+  execFile('git', ['-C', WORKSPACE, 'rev-parse', '--abbrev-ref', 'HEAD'], (e1, stdout) => {
+    if (e1) return res.json({ git: false });
+    execFile('git', ['-C', WORKSPACE, 'status', '--porcelain'], (e2, out) => {
+      const changed = e2 ? 0 : out.split('\n').filter(Boolean).length;
+      res.json({ git: true, branch: stdout.trim(), changed });
+    });
+  });
+});
+
+// ---- HTTP + WS server ----
+const server = createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+function broadcast(msg) {
+  const data = JSON.stringify(msg);
+  for (const c of wss.clients) if (c.readyState === 1) c.send(data);
+}
+
+// ---- Chat sessions (backed by devin's persisted ACP sessions) ----
+// chat: { key:`s-${sessionId}`, sessionId, title, updatedAt, unloaded }
+const chats = new Map();
+let activeChatKey = null;
+const TOMBSTONE_FILE = path.join(ROOT, '.devin-ide-tombstones.json');
+let tombstones = new Set();
+try { tombstones = new Set(JSON.parse(await fsp.readFile(TOMBSTONE_FILE, 'utf8'))); } catch {}
+
+async function saveTombstones() {
+  try { await fsp.writeFile(TOMBSTONE_FILE, JSON.stringify([...tombstones])); } catch {}
+}
+
+function chatList() {
+  return [...chats.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function chatListMsg() {
+  return {
+    type: 'chat-list',
+    active: activeChatKey,
+    chats: chatList().map((c) => ({ key: c.key, title: c.title || 'New chat', updatedAt: c.updatedAt })),
+  };
+}
+
+function broadcastChats() {
+  broadcast(chatListMsg());
+}
+
+function registerChat(sessionId, title, updatedAt) {
+  const key = `s-${sessionId}`;
+  if (chats.has(key) || tombstones.has(sessionId)) return chats.get(key);
+  const chat = { key, sessionId, title: title || '', updatedAt: updatedAt || Date.now(), unloaded: true };
+  chats.set(key, chat);
+  return chat;
+}
+
+// Pull Devin's own session list — survives restarts, has real titles
+async function syncFromAgent() {
+  if (!acp.proc) return;
+  try {
+    const res = await acp.request('session/list', { cwd: WORKSPACE });
+    for (const s of res?.sessions ?? []) {
+      if (s.cwd !== WORKSPACE) continue;
+      if (s._meta?.['cognition.ai/hasUserMessages'] === false) continue;
+      registerChat(s.sessionId, s.title, Date.parse(s.updatedAt) || Date.now());
+    }
+    if (!activeChatKey && chats.size) {
+      const first = chatList()[0];
+      activeChatKey = first.key;
+      acp.sessionId = first.sessionId;
+    }
+    broadcastChats();
+  } catch { /* session/list unsupported */ }
+}
+
+async function loadChat(chat) {
+  if (!chat.unloaded) { acp.sessionId = chat.sessionId; return; }
+  acp.sessionId = chat.sessionId;
+  acp.loadingSid = chat.sessionId;
+  try {
+    await acp.request('session/load', { sessionId: chat.sessionId, cwd: WORKSPACE, mcpServers: [] });
+    chat.unloaded = false;
+  } finally {
+    // replay events may trail the response briefly
+    setTimeout(() => { if (acp.loadingSid === chat.sessionId) acp.loadingSid = null; }, 2000);
+  }
+}
+
+async function newChat() {
+  if (!acp.proc) acp.start();
+  await acp.ready;
+  const res = await acp.request('session/new', { cwd: WORKSPACE, mcpServers: [] });
+  const chat = registerChat(res.sessionId, '', Date.now());
+  chat.unloaded = false;
+  chats.delete(chat.key);
+  chats.set(chat.key, chat); // refresh order
+  activeChatKey = chat.key;
+  acp.sessionId = chat.sessionId;
+  broadcastChats();
+  return chat;
+}
+
+async function ensureChat() {
+  if (activeChatKey) {
+    const c = chats.get(activeChatKey);
+    if (c) { await loadChat(c); return c; }
+  }
+  return newChat();
+}
+
+function deleteChat(key) {
+  const c = chats.get(key);
+  if (!c) return;
+  chats.delete(key);
+  tombstones.add(c.sessionId);
+  saveTombstones();
+  acp.notify('session/close', { sessionId: c.sessionId, _meta: { 'cognition.ai/force': true } });
+  if (activeChatKey === key) {
+    const next = chatList()[0];
+    activeChatKey = next?.key ?? null;
+    acp.sessionId = next?.sessionId ?? null;
+  }
+  broadcastChats();
+}
+
+// ---- User edits made in the IDE (injected as context / watch mode) ----
+const userEdits = new Map(); // path -> content
+const MAX_EDIT_CTX = 12000;
+
+function drainEdits() {
+  if (userEdits.size === 0) return null;
+  const blocks = [...userEdits.entries()].map(([p, c]) => {
+    const truncated = c.length > MAX_EDIT_CTX ? c.slice(0, MAX_EDIT_CTX) + '\n…(truncated)' : c;
+    return `--- ${p} ---\n\`\`\`\n${truncated}\n\`\`\``;
+  });
+  const count = blocks.length;
+  userEdits.clear();
+  return { count, ctx: `[The user edited ${count} file(s) in the IDE. These are the current editor contents (may include unsaved changes):]\n\n${blocks.join('\n\n')}` };
+}
+
+function buildPrompt(userText) {
+  const d = drainEdits();
+  if (!d) return userText;
+  return `${d.ctx}\n\n[User request]\n${userText}`;
+}
+
+// ---- Watch mode: proactively review IDE edits ----
+let watchEnabled = true;
+let watchTimer = null;
+let lastWatchAt = 0;
+const WATCH_DEBOUNCE = 5000;    // wait for user to stop editing
+const MIN_WATCH_INTERVAL = 10000; // don't fire more often than this
+
+function scheduleWatch() {
+  if (!watchEnabled) return;
+  clearTimeout(watchTimer);
+  watchTimer = setTimeout(fireWatch, WATCH_DEBOUNCE);
+}
+
+async function fireWatch() {
+  if (userEdits.size === 0) return;
+  if (acp.busy) { watchTimer = setTimeout(fireWatch, 5000); return; }
+  const wait = MIN_WATCH_INTERVAL - (Date.now() - lastWatchAt);
+  if (wait > 0) { watchTimer = setTimeout(fireWatch, wait); return; }
+  const d = drainEdits();
+  if (!d) return;
+  lastWatchAt = Date.now();
+  broadcast({ type: 'chat-status', status: 'running' });
+  await acp.prompt(`${d.ctx}\n\n[System] The user is editing files in the IDE. Briefly review these changes — flag bugs, suggest improvements, or note anything worth their attention. Keep it short; don't make changes unless clearly needed.`);
+}
+
+// ---- ACP agent (persistent devin acp process, one session) ----
+const acp = {
+  proc: null,
+  buf: '',
+  nextId: 1,
+  pending: new Map(),
+  sessionId: null,
+  loadingSid: null,
+  busy: false,
+
+  start() {
+    if (this.proc) return;
+    this.proc = spawn('devin', ['acp'], { cwd: WORKSPACE, env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc.stdout.on('data', (d) => this.onData(d));
+    this.proc.stderr.on('data', () => {});
+    this.proc.on('exit', () => {
+      this.proc = null;
+      this.sessionId = null;
+      this.loadingSid = null;
+      chats.clear();
+      activeChatKey = null;
+      for (const [, p] of this.pending) p.reject(new Error('devin acp exited'));
+      this.pending.clear();
+      broadcast({ type: 'chat-status', status: 'error', error: 'Devin agent process exited' });
+      broadcast({ type: 'chat-done' });
+    });
+    this.ready = this.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'devin-ide', version: '0.1.0' },
+    }).catch((e) => broadcast({ type: 'chat-error', error: String(e) }));
+  },
+
+  onData(d) {
+    this.buf += d.toString();
+    let idx;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, idx).trim();
+      this.buf = this.buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      this.onMessage(msg);
+    }
+  },
+
+  onMessage(msg) {
+    // Response to our request
+    if (msg.id !== undefined && this.pending.has(msg.id)) {
+      const { resolve, reject } = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+      return;
+    }
+    // Request from agent (e.g. permission)
+    if (msg.id !== undefined && msg.method) {
+      this.handleAgentRequest(msg);
+      return;
+    }
+    // Notification
+    if (msg.method === 'session/update') {
+      const { sessionId, update } = msg.params || {};
+      if (sessionId === this.sessionId) {
+        broadcast({ type: 'acp-event', event: update, replay: sessionId === this.loadingSid });
+      }
+    }
+  },
+
+  handleAgentRequest(msg) {
+    if (msg.method === 'session/request_permission') {
+      const opts = msg.params?.options || [];
+      const pick =
+        opts.find((o) => /allow.*always|always.*allow/i.test(o.kind || o.name || '')) ||
+        opts.find((o) => /allow/i.test(o.kind || o.name || '')) ||
+        opts[0];
+      this.respond(msg.id, { outcome: { outcome: 'selected', optionId: pick?.optionId ?? opts[0]?.optionId } });
+    } else {
+      // fs/terminal/other client requests we didn't advertise: cancel politely
+      this.respondError(msg.id, -32601, 'not supported by devin-ide');
+    }
+  },
+
+  respond(id, result) {
+    this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  },
+  respondError(id, code, message) {
+    this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n');
+  },
+
+  request(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      setTimeout(() => { if (this.pending.has(id)) { this.pending.delete(id); reject(new Error('timeout: ' + method)); } }, 120000);
+    });
+  },
+
+  notify(method, params) {
+    this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  },
+
+  async ensureSession() {
+    if (!this.proc) this.start();
+    if (this.sessionId) return this.sessionId;
+    // wait for initialize to settle
+    await new Promise((r) => setTimeout(r, 500));
+    const res = await this.request('session/new', { cwd: WORKSPACE, mcpServers: [] });
+    this.sessionId = res.sessionId;
+    return this.sessionId;
+  },
+
+  async setMode(mode) {
+    if (!this.sessionId) return;
+    try { await this.request('session/set_mode', { sessionId: this.sessionId, modeId: mode }); }
+    catch {
+      try { await this.request('session/set_config_option', { sessionId: this.sessionId, configId: 'mode', value: mode }); }
+      catch { /* unsupported */ }
+    }
+  },
+
+  async prompt(text) {
+    await ensureChat();
+    const sid = await this.ensureSession();
+    this.busy = true;
+    broadcast({ type: 'chat-status', status: 'running' });
+    try {
+      const res = await this.request('session/prompt', {
+        sessionId: sid,
+        prompt: [{ type: 'text', text }],
+      });
+      broadcast({ type: 'chat-done', stopReason: res?.stopReason });
+    } catch (e) {
+      broadcast({ type: 'chat-error', error: e.message });
+      broadcast({ type: 'chat-done' });
+    } finally {
+      this.busy = false;
+      broadcast({ type: 'chat-status', status: 'idle' });
+    }
+  },
+
+  reset() {
+    const sid = this.sessionId;
+    this.sessionId = null;
+    if (sid) this.notify('session/close', { sessionId: sid, _meta: { 'cognition.ai/force': true } });
+  },
+};
+
+// ---- Terminal sessions (real PTY) ----
+const terminals = new Map();
+let termId = 0;
+
+function createTerminal(ws) {
+  const id = `t${++termId}`;
+  const shell = process.env.SHELL || '/bin/bash';
+  const term = pty.spawn(shell, [], {
+    name: 'xterm-256color', cwd: WORKSPACE, cols: 120, rows: 30,
+    env: { ...process.env, TERM: 'xterm-256color' },
+  });
+  terminals.set(id, term);
+  term.onData((d) => ws.send(JSON.stringify({ type: 'term-out', id, data: d })));
+  term.onExit(() => ws.send(JSON.stringify({ type: 'term-exit', id })));
+  return id;
+}
+
+wss.on('connection', (ws) => {
+  // send current state immediately — broadcasts only happen on change
+  ws.send(JSON.stringify(chatListMsg()));
+  ws.on('message', async (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+
+    if (msg.type === 'chat') {
+      if (acp.busy) { ws.send(JSON.stringify({ type: 'chat-error', error: 'Devin is still working on the previous message' })); return; }
+      clearTimeout(watchTimer);
+      try {
+        const chat = await ensureChat();
+        if (msg.mode) await acp.setMode(msg.mode).catch(() => {});
+        if (!chat.title) {
+          chat.title = String(msg.prompt).slice(0, 60);
+          chat.updatedAt = Date.now();
+          broadcastChats();
+        }
+        await acp.prompt(buildPrompt(msg.prompt));
+      } catch (e) {
+        ws.send(JSON.stringify({ type: 'chat-error', error: String(e?.message || e) }));
+      }
+    } else if (msg.type === 'chat-new') {
+      newChat().catch((e) => ws.send(JSON.stringify({ type: 'chat-error', error: String(e?.message || e) })));
+    } else if (msg.type === 'chat-switch') {
+      const c = chats.get(msg.key);
+      if (c) {
+        activeChatKey = c.key;
+        acp.sessionId = c.sessionId;
+        broadcastChats();
+        loadChat(c).then(broadcastChats).catch((e) => ws.send(JSON.stringify({ type: 'chat-error', error: String(e?.message || e) })));
+      }
+    } else if (msg.type === 'chat-delete') {
+      deleteChat(msg.key);
+    } else if (msg.type === 'chat-list-request') {
+      ws.send(JSON.stringify(chatListMsg()));
+    } else if (msg.type === 'user-edit') {
+      const p = String(msg.path || '');
+      if (p && typeof msg.content === 'string') { userEdits.set(p, msg.content); scheduleWatch(); }
+    } else if (msg.type === 'watch') {
+      watchEnabled = !!msg.enabled;
+      if (!watchEnabled) clearTimeout(watchTimer);
+      ws.send(JSON.stringify({ type: 'watch-state', enabled: watchEnabled }));
+    } else if (msg.type === 'chat-clear') {
+      if (activeChatKey) deleteChat(activeChatKey);
+    } else if (msg.type === 'term-create') {
+      const id = createTerminal(ws);
+      ws.send(JSON.stringify({ type: 'term-created', id }));
+    } else if (msg.type === 'term-in') {
+      terminals.get(msg.id)?.write(msg.data);
+    } else if (msg.type === 'term-resize') {
+      try { terminals.get(msg.id)?.resize(msg.cols, msg.rows); } catch {}
+    } else if (msg.type === 'term-kill') {
+      terminals.get(msg.id)?.kill();
+      terminals.delete(msg.id);
+    }
+  });
+  ws.on('close', () => {
+    for (const [id, t] of terminals) { try { t.kill(); } catch {} terminals.delete(id); }
+  });
+});
+
+// ---- Workspace switching ----
+app.post('/api/workspace', async (req, res) => {
+  const dir = path.resolve(String(req.body.path || ''));
+  try {
+    const st = await fsp.stat(dir);
+    if (!st.isDirectory()) throw new Error('not a directory');
+  } catch (e) { return res.status(400).json({ error: e.message }); }
+  WORKSPACE = dir;
+  userEdits.clear();
+  chats.clear();
+  activeChatKey = null;
+  startWatcher(dir);
+  for (const [id, t] of terminals) { try { t.kill(); } catch {} terminals.delete(id); }
+  acp.reset(); // new session on next prompt
+  broadcast({ type: 'workspace-changed', path: dir });
+  res.json({ ok: true, path: dir });
+});
+app.get('/api/workspace', (_req, res) => res.json({ path: WORKSPACE }));
+
+// ---- File watcher ----
+let gitTimer = null;
+function startWatcher(dir) {
+  watcher?.close();
+  watcher = chokidar.watch(dir, {
+    ignoreInitial: true,
+    ignored: (p) => IGNORE.has(path.basename(p)) || p.includes(`${path.sep}.git${path.sep}`),
+  });
+  watcher.on('all', (_ev, p) => {
+    broadcast({ type: 'file-changed', path: path.relative(dir, p) });
+    clearTimeout(gitTimer);
+    gitTimer = setTimeout(() => broadcast({ type: 'git-changed' }), 800);
+  });
+}
+let watcher = null;
+startWatcher(WORKSPACE);
+
+// Pre-start agent so first message is fast, then sync persisted sessions
+acp.start();
+acp.ready.then(syncFromAgent).catch(() => {});
+
+server.listen(PORT, () => {
+  console.log(`API+WS on http://localhost:${PORT}  workspace: ${WORKSPACE}`);
+});
