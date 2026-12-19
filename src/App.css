@@ -510,8 +510,8 @@ body {
 }
 .splitter:hover::after, .splitter:active::after { background: #1f6feb; }
 .vsplitter {
-  flex-shrink: 0; width: 6px; cursor: col-resize; align-self: stretch;
-  position: relative; z-index: 10;
+  flex-shrink: 0; width: 12px; cursor: col-resize; align-self: stretch;
+  margin: 0 -4px; position: relative; z-index: 10;
 }
 .vsplitter::after {
   content: ''; position: absolute; top: 0; bottom: 0; left: 50%;
