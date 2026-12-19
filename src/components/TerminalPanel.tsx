@@ -10,10 +10,11 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
 
   useEffect(() => {
     const term = new Terminal({
-      fontSize: 13, cursorBlink: true,
+      fontSize: 13.5, cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2,
       fontFamily: "'Fira Code', 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
       fontWeight: '400', fontWeightBold: '600',
-      lineHeight: 1.3, letterSpacing: 0.2,
+      lineHeight: 1.35, letterSpacing: 0.3,
+      scrollback: 10000,
       theme: {
         background: '#010409', foreground: '#e6edf3', cursor: '#5398ff',
         selectionBackground: '#1f6feb55', black: '#484f58', red: '#ff7b72',
@@ -53,7 +54,7 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
   return (
     <div className="terminal-panel" style={{ height }}>
       <div className="term-header">
-        <span>Terminal</span>
+        <span className="term-title"><span className="term-dots"><i /><i /><i /></span>Terminal</span>
         {onCollapse && <button className="term-collapse" onClick={onCollapse} title="Hide terminal">–</button>}
       </div>
       <div ref={ref} className="terminal-inner" />

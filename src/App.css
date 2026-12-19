@@ -526,18 +526,36 @@ body {
 }
 .term-header {
   display: flex; align-items: center; justify-content: space-between;
-  height: 24px; padding: 0 10px; flex-shrink: 0;
-  font-size: 10px; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .8px; color: #6e7681;
+  height: 26px; padding: 0 12px; flex-shrink: 0;
+  font-size: 10.5px; font-weight: 600;
+  letter-spacing: .8px; color: #8b949e;
   border-bottom: 1px solid #21262d; background: #0d1117;
 }
+.term-title { display: flex; align-items: center; gap: 8px; text-transform: uppercase; }
+.term-dots { display: inline-flex; gap: 5px; }
+.term-dots i {
+  width: 9px; height: 9px; border-radius: 50%; display: block;
+}
+.term-dots i:nth-child(1) { background: #ff5f57; }
+.term-dots i:nth-child(2) { background: #febc2e; }
+.term-dots i:nth-child(3) { background: #28c840; }
 .term-collapse {
   background: none; border: none; color: #6e7681; cursor: pointer;
   font-size: 13px; padding: 0 4px; border-radius: 5px; line-height: 1;
-  transition: color .12s;
+  transition: color .12s, background .12s;
 }
-.term-collapse:hover { color: #e6edf3; }
-.terminal-inner { flex: 1; min-height: 0; padding: 4px 8px 0; }
+.term-collapse:hover { color: #e6edf3; background: #21262d; }
+.terminal-inner {
+  flex: 1; min-height: 0; padding: 8px 12px 10px;
+  background: #010409;
+}
+.terminal-inner .xterm { height: 100%; padding: 2px 0; }
+.terminal-inner .xterm-viewport::-webkit-scrollbar { width: 8px; }
+.terminal-inner .xterm-viewport::-webkit-scrollbar-thumb {
+  background: #30363d; border-radius: 4px;
+}
+.terminal-inner .xterm-viewport::-webkit-scrollbar-thumb:hover { background: #484f58; }
+.terminal-inner .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
 
 /* ---------- Collapsible strips ---------- */
 .collapse-strip {
