@@ -10,8 +10,10 @@ export default function TerminalPanel({ height, onCollapse }: { height: number; 
 
   useEffect(() => {
     const term = new Terminal({
-      fontSize: 12.5, cursorBlink: true,
-      fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
+      fontSize: 13, cursorBlink: true,
+      fontFamily: "'Fira Code', 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
+      fontWeight: '400', fontWeightBold: '600',
+      lineHeight: 1.3, letterSpacing: 0.2,
       theme: {
         background: '#010409', foreground: '#e6edf3', cursor: '#5398ff',
         selectionBackground: '#1f6feb55', black: '#484f58', red: '#ff7b72',
