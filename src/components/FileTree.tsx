@@ -90,7 +90,7 @@ function NameInput({ initial = '', placeholder, onSubmit, onCancel }: {
   );
 }
 
-export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOpen: (p: string, line?: number) => void; workspace: string; fill?: boolean; onCollapse?: () => void }) {
+export default function FileTree({ onOpen, workspace, fill, width, onCollapse }: { onOpen: (p: string, line?: number) => void; workspace: string; fill?: boolean; width?: number; onCollapse?: () => void }) {
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -274,7 +274,7 @@ export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOp
   };
 
   return (
-    <div className={`file-tree${fill ? ' fill' : ''}`}>
+    <div className={`file-tree${fill ? ' fill' : ''}`} style={!fill && width ? { width } : undefined}>
       <div className="file-tree-header">
         <span>Explorer</span>
         <span className="tree-header-actions">

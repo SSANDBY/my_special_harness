@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import ChatPanel from './components/ChatPanel';
 import SessionList from './components/SessionList';
 import FileTree from './components/FileTree';
@@ -21,7 +22,15 @@ export default function App() {
   const [col, setCol] = useState({ chat: false, sessions: false, files: false, editor: false, term: false });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [chatW, setChatW] = useState(() => Number(localStorage.getItem('chatW')) || 580);
+  const [filesW, setFilesW] = useState(() => Number(localStorage.getItem('filesW')) || 230);
   const toggle = (k: keyof typeof col) => setCol((c) => ({ ...c, [k]: !c[k] }));
+
+  // persist panel sizes
+  useEffect(() => {
+    localStorage.setItem('chatW', String(chatW));
+    localStorage.setItem('filesW', String(filesW));
+  }, [chatW, filesW]);
 
   // keyboard shortcuts
   useEffect(() => {
@@ -82,7 +91,9 @@ export default function App() {
       <div className="main">
         <div
           className="chat-wrap"
-          style={col.chat ? { width: col.sessions ? 'auto' : 220, minWidth: 0 } : undefined}
+          style={col.chat
+            ? { width: col.sessions ? 'auto' : 220, minWidth: 0 }
+            : { width: chatW, minWidth: 0, maxWidth: '52%' }}
         >
           {col.sessions ? (
             <CollapseStrip vertical label="Chats" onExpand={() => toggle('sessions')} />
@@ -95,12 +106,16 @@ export default function App() {
             <ErrorBoundary name="chat"><ChatPanel onCollapse={() => toggle('chat')} /></ErrorBoundary>
           )}
         </div>
+        <VSplitter value={chatW} min={320} max={Math.floor(window.innerWidth * 0.5)} onChange={setChatW} />
         <div className="center-col">
           <div className={`center-top${col.editor ? ' solo-files' : ''}`}>
             {col.files ? (
               <CollapseStrip vertical label="Files" onExpand={() => toggle('files')} />
             ) : (
-              <ErrorBoundary name="explorer"><FileTree onOpen={openFile} workspace={workspace} fill={col.editor} onCollapse={() => toggle('files')} /></ErrorBoundary>
+              <ErrorBoundary name="explorer"><FileTree onOpen={openFile} workspace={workspace} fill={col.editor} width={filesW} onCollapse={() => toggle('files')} /></ErrorBoundary>
+            )}
+            {!col.files && !col.editor && (
+              <VSplitter value={filesW} min={160} max={480} onChange={setFilesW} />
             )}
             {col.editor ? (
               <CollapseStrip vertical label="Editor" onExpand={() => toggle('editor')} />
@@ -130,6 +145,19 @@ export default function App() {
       </div>
     </div>
   );
+}
+
+function VSplitter({ value, min, max, onChange }: { value: number; min: number; max: number; onChange: (w: number) => void }) {
+  const onMouseDown = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startV = value;
+    const move = (ev: MouseEvent) => onChange(Math.min(max, Math.max(min, startV + ev.clientX - startX)));
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  return <div className="vsplitter" onMouseDown={onMouseDown} />;
 }
 
 function CollapseStrip({ vertical, label, onExpand }: { vertical?: boolean; label: string; onExpand: () => void }) {

@@ -509,6 +509,16 @@ body {
   background: transparent; border-radius: 2px; transition: background .15s;
 }
 .splitter:hover::after, .splitter:active::after { background: #1f6feb; }
+.vsplitter {
+  flex-shrink: 0; width: 6px; cursor: col-resize; align-self: stretch;
+  position: relative; z-index: 10;
+}
+.vsplitter::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 50%;
+  width: 2px; transform: translateX(-50%);
+  background: transparent; border-radius: 2px; transition: background .15s;
+}
+.vsplitter:hover::after, .vsplitter:active::after { background: #1f6feb; }
 .terminal-panel {
   background: #010409; border: 1px solid #21262d; border-radius: 12px;
   padding: 0; overflow: hidden; box-shadow: 0 2px 12px rgba(0,0,0,.35);
