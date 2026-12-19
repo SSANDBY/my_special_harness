@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import chokidar from 'chokidar';
 import { spawn, execFile } from 'child_process';
+import os from 'os';
 import pty from 'node-pty';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -302,6 +303,7 @@ function syncWorkspace() {
   if (d !== watchedDir) {
     watchedDir = d;
     userEdits.clear();
+    reviewedFiles.clear();
     startWatcher(d);
     broadcast({ type: 'workspace-changed', path: d });
   }
@@ -407,6 +409,11 @@ function deleteChat(key) {
 // ---- User edits made in the IDE (injected as context / watch mode) ----
 const userEdits = new Map(); // path -> content
 const MAX_EDIT_CTX = 12000;
+// last content snapshot the agent has already seen, per path — used to send
+// only real diffs to watch mode instead of re-reviewing whole files
+const reviewedFiles = new Map();
+const MAX_SNAPSHOT = 60_000;
+const snap = (c) => (c.length > MAX_SNAPSHOT ? c.slice(0, MAX_SNAPSHOT) : c);
 
 function drainEdits() {
   if (userEdits.size === 0) return null;
@@ -415,6 +422,7 @@ function drainEdits() {
     return `--- ${p} ---\n\`\`\`\n${truncated}\n\`\`\``;
   });
   const count = blocks.length;
+  for (const [p, c] of userEdits) reviewedFiles.set(p, snap(c));
   userEdits.clear();
   return { count, ctx: `[The user edited ${count} file(s) in the IDE. These are the current editor contents (may include unsaved changes):]\n\n${blocks.join('\n\n')}` };
 }
@@ -464,16 +472,58 @@ function scheduleWatch() {
   watchTimer = setTimeout(fireWatch, WATCH_DEBOUNCE);
 }
 
+// Real unified diff via `git diff --no-index` (handles multi-region edits,
+// appends, moves — unlike a naive prefix/suffix trim).
+async function gitDiff(prev, curr) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uh-diff-'));
+  try {
+    const a = path.join(dir, 'a.txt');
+    const b = path.join(dir, 'b.txt');
+    await fsp.writeFile(a, prev);
+    await fsp.writeFile(b, curr);
+    const out = await new Promise((resolve) => {
+      execFile('git', ['diff', '--no-index', '-U3', '--no-color', '--', a, b], { maxBuffer: 4 * 1024 * 1024 }, (e, stdout) => {
+        resolve(stdout || ''); // exit 1 just means "differences found"
+      });
+    });
+    const lines = out.split('\n');
+    const hunk = lines.findIndex((l) => l.startsWith('@@'));
+    if (hunk < 0) return '';
+    const body = lines.slice(hunk);
+    if (body.length > 500) return body.slice(0, 500).join('\n') + '\n…(diff truncated)';
+    return body.join('\n');
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function fireWatch() {
   if (userEdits.size === 0) return;
   if (acp.busy) { watchTimer = setTimeout(fireWatch, 5000); return; }
   const wait = MIN_WATCH_INTERVAL - (Date.now() - lastWatchAt);
   if (wait > 0) { watchTimer = setTimeout(fireWatch, wait); return; }
-  const d = drainEdits();
-  if (!d) return;
+
+  // Only review files that actually changed since the agent last saw them,
+  // and only the changed regions — never resend unchanged code.
+  const blocks = [];
+  for (const [p, c] of userEdits) {
+    const cur = snap(c);
+    const prev = reviewedFiles.get(p);
+    reviewedFiles.set(p, cur);
+    if (prev === cur) continue;                    // identical to last review — skip
+    if (prev === undefined) {                      // first time seeing this file
+      blocks.push(`--- ${p} (new/updated file) ---\n\`\`\`\n${cur.slice(0, MAX_EDIT_CTX)}\n\`\`\``);
+      continue;
+    }
+    const d = await gitDiff(prev, cur).catch(() => '');
+    if (!d) continue;
+    blocks.push(`--- ${p} ---\n\`\`\`diff\n${d}\n\`\`\``);
+  }
+  userEdits.clear();
+  if (!blocks.length) return;
   lastWatchAt = Date.now();
   broadcast({ type: 'chat-status', status: 'running' });
-  await acp.prompt(`${d.ctx}\n\n[System] The user is editing files in the IDE. Briefly review these changes — flag bugs, suggest improvements, or note anything worth their attention. Keep it short; don't make changes unless clearly needed.`);
+  await acp.prompt(`[System] The user edited ${blocks.length} file(s) in the IDE. Below are ONLY the changed regions (unified-diff style with a little context). Review just these changes — flag bugs, suggest improvements, or note anything worth their attention. Keep it short; don't make changes unless clearly needed. Do NOT comment on unchanged code.\n\n${blocks.join('\n\n')}`);
 }
 
 // ---- ACP agent (persistent devin acp process, one session) ----
@@ -740,6 +790,7 @@ app.post('/api/workspace', async (req, res) => {
     if (!st.isDirectory()) throw new Error('not a directory');
   } catch (e) { return res.status(400).json({ error: e.message }); }
   userEdits.clear();
+  reviewedFiles.clear();
   const c = activeChatKey ? chats.get(activeChatKey) : null;
   if (c) {
     c.dir = dir; // custom workspace for this chat
