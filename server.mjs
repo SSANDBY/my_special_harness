@@ -185,6 +185,11 @@ app.delete('/api/keys/:name', async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/agent/restart', async (_req, res) => {
+  try { await acp.restart(); res.json({ ok: true }); }
+  catch (e) { res.status(500).json({ error: String(e?.message || e) }); }
+});
+
 // ---- HTTP + WS server ----
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
@@ -376,6 +381,24 @@ const acp = {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'devin-ide', version: '0.1.0' },
     }).catch((e) => broadcast({ type: 'chat-error', error: String(e) }));
+  },
+
+  async restart() {
+    const p = this.proc;
+    if (p) {
+      p.removeAllListeners('exit');
+      p.kill('SIGTERM');
+      setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 3000).unref();
+    }
+    this.proc = null;
+    this.sessionId = null;
+    this.loadingSid = null;
+    this.busy = false;
+    for (const [, pend] of this.pending) pend.reject(new Error('agent restarting'));
+    this.pending.clear();
+    this.start();
+    await this.ready;
+    await syncFromAgent();
   },
 
   onData(d) {

@@ -72,6 +72,17 @@ body {
 }
 .key-add:hover { filter: brightness(1.15); }
 .key-add:disabled { opacity: .45; cursor: default; }
+.key-provider { cursor: pointer; }
+.settings-agent {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid #21262d;
+}
+.settings-agent-label {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .8px; color: #6e7681;
+}
+.agent-restart { padding: 5px 10px; font-size: 11px; width: auto; }
+.agent-msg { font-size: 11px; color: #3fb950; }
 
 /* ---------- Workspace picker ---------- */
 .ws-picker {
