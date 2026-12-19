@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { ClipboardEvent, KeyboardEvent, ReactNode } from 'react';
 import { sendWS, subscribeWS } from '../socket';
 
 type Item =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; images?: PastedImage[] }
   | { kind: 'agent-text'; text: string }
   | { kind: 'thought'; text: string; open: boolean }
   | { kind: 'tool'; id: string; title: string; toolKind?: string; status?: string; detail?: string }
   | { kind: 'plan'; entries: any[] }
   | { kind: 'error'; text: string };
+
+interface PastedImage { name: string; mimeType: string; data: string }
 
 const MODES = [
   { id: 'bypass', label: 'Bypass' },
@@ -37,6 +39,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [selIdx, setSelIdx] = useState(0);
   const [fileList, setFileList] = useState<string[] | null>(null);
   const fileListAt = useRef(0);
+  const [images, setImages] = useState<PastedImage[]>([]);
   const textIdx = useRef(-1);
   const thoughtIdx = useRef(-1);
   const userTextIdx = useRef(-1);
@@ -190,20 +193,37 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
     sendWS({ type: 'watch', enabled: next });
   };
 
-  const dispatch = (prompt: string) => {
+  const dispatch = (prompt: string, imgs?: PastedImage[]) => {
     if (running) return;
     textIdx.current = -1;
     thoughtIdx.current = -1;
     toolIdx.current.clear();
-    patch((c) => c.push({ kind: 'user', text: prompt }));
-    sendWS({ type: 'chat', prompt, mode });
+    patch((c) => c.push({ kind: 'user', text: prompt, images: imgs?.length ? imgs : undefined }));
+    sendWS({ type: 'chat', prompt, mode, images: imgs?.length ? imgs : undefined });
   };
 
   const send = () => {
     const prompt = input.trim();
-    if (!prompt) return;
+    if (!prompt && images.length === 0) return;
     setInput('');
-    dispatch(prompt);
+    const imgs = images;
+    setImages([]);
+    dispatch(prompt || '(see attached image)', imgs);
+  };
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files.slice(0, 4)) {
+      const r = new FileReader();
+      r.onload = () => {
+        const url = String(r.result || '');
+        const data = url.slice(url.indexOf(',') + 1);
+        setImages((im) => [...im, { name: f.name || 'image.png', mimeType: f.type, data }].slice(-4));
+      };
+      r.readAsDataURL(f);
+    }
   };
 
   const editMsg = (text: string) => {
@@ -322,6 +342,16 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
             ))}
           </div>
         )}
+        {images.length > 0 && (
+          <div className="img-strip">
+            {images.map((im, i) => (
+              <div key={i} className="img-thumb">
+                <img src={`data:${im.mimeType};${im.data}`} alt={im.name} />
+                <button title="Remove" onClick={() => setImages((x) => x.filter((_, j) => j !== i))}>×</button>
+              </div>
+            ))}
+          </div>
+        )}
         <textarea
           ref={inputRef}
           value={input}
@@ -330,9 +360,10 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
           onKeyUp={(e) => detectMention(e.target as HTMLTextAreaElement)}
           onClick={(e) => detectMention(e.target as HTMLTextAreaElement)}
           onKeyDown={onInputKeyDown}
+          onPaste={onPaste}
           rows={2}
         />
-        <button onClick={send} disabled={running || !input.trim()}>{running ? '…' : 'Send'}</button>
+        <button onClick={send} disabled={running || (!input.trim() && images.length === 0)}>{running ? '…' : 'Send'}</button>
       </div>
     </div>
   );
@@ -358,7 +389,16 @@ function ChatItem({ item, onEdit, onRetry }: { item: Item; onEdit?: () => void; 
   const inner = (() => {
     switch (item.kind) {
       case 'user':
-        return <div className="msg msg-user"><pre>{item.text}</pre></div>;
+        return (
+          <div className="msg msg-user">
+            {item.images && item.images.length > 0 && (
+              <div className="msg-imgs">
+                {item.images.map((im, i) => <img key={i} src={`data:${im.mimeType};${im.data}`} alt={im.name} />)}
+              </div>
+            )}
+            <pre>{item.text}</pre>
+          </div>
+        );
       case 'agent-text':
         return <div className="msg msg-agent">{renderMarkdown(item.text)}</div>;
       case 'thought':
@@ -474,6 +514,7 @@ function inline(s: string): ReactNode {
 function trimItems(list: Item[]): Item[] {
   return list.slice(-150).map((it) => {
     const c: any = { ...it };
+    delete c.images; // don't persist base64 in localStorage
     if (typeof c.text === 'string') c.text = c.text.slice(0, 8000);
     if (typeof c.detail === 'string') c.detail = c.detail.slice(0, 2000);
     return c;

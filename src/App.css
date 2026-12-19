@@ -276,7 +276,7 @@ body {
 
 /* Chat input */
 .chat-input {
-  display: flex; gap: 8px; padding: 8px 10px;
+  display: flex; gap: 8px; padding: 8px 10px; flex-wrap: wrap;
   border-top: 1px solid #21262d; background: #010409;
 }
 .chat-input textarea {
@@ -581,6 +581,28 @@ body {
 .mention-item.sel, .mention-item:hover { background: #1f6feb33; color: #e6edf3; }
 .mention-at { color: #5398ff; }
 .mention-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Pasted images ---------- */
+.img-strip {
+  display: flex; gap: 8px; padding: 0 2px 8px; flex-wrap: wrap;
+  flex: 0 0 100%; order: -1;
+}
+.img-thumb {
+  position: relative; width: 56px; height: 56px; border-radius: 10px;
+  overflow: hidden; border: 1px solid #30363d; background: #161b22;
+}
+.img-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-thumb button {
+  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px;
+  background: rgba(1,4,9,.85); border: none; color: #e6edf3;
+  border-radius: 50%; font-size: 10px; line-height: 1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.msg-imgs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.msg-imgs img {
+  max-width: 180px; max-height: 140px; border-radius: 10px;
+  border: 1px solid #30363d; display: block;
+}
 
 /* Watch mode toggle */
 .watch-btn { font-size: 12px; }

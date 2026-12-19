@@ -558,15 +558,16 @@ const acp = {
     }
   },
 
-  async prompt(text) {
+  async prompt(content) {
     await ensureChat();
     const sid = await this.ensureSession();
     this.busy = true;
     broadcast({ type: 'chat-status', status: 'running' });
     try {
+      const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
       const res = await this.request('session/prompt', {
         sessionId: sid,
-        prompt: [{ type: 'text', text }],
+        prompt: blocks,
       });
       broadcast({ type: 'chat-done', stopReason: res?.stopReason });
     } catch (e) {
@@ -620,7 +621,12 @@ wss.on('connection', (ws) => {
           chat.updatedAt = Date.now();
           broadcastChats();
         }
-        await acp.prompt(await buildPrompt(msg.prompt));
+        const images = (Array.isArray(msg.images) ? msg.images : [])
+          .filter((im) => im && /^image\//.test(im.mimeType || '') && typeof im.data === 'string' && im.data.length < 8_000_000)
+          .slice(0, 4)
+          .map((im) => ({ type: 'image', data: im.data, mimeType: im.mimeType }));
+        const blocks = [{ type: 'text', text: await buildPrompt(msg.prompt) }, ...images];
+        await acp.prompt(blocks);
       } catch (e) {
         ws.send(JSON.stringify({ type: 'chat-error', error: String(e?.message || e) }));
       }
