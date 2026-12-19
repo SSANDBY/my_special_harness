@@ -488,6 +488,24 @@ body {
 .msg-actions button:hover { color: #e6edf3; background: #21262d; }
 .msg-user .msg-actions { right: auto; left: 4px; }
 
+/* ---------- @file mentions ---------- */
+.chat-input { position: relative; }
+.mention-pop {
+  position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 60;
+  background: rgba(22,27,34,.97); backdrop-filter: blur(10px);
+  border: 1px solid #30363d; border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.55);
+  max-height: 240px; overflow-y: auto; padding: 4px;
+}
+.mention-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 12px;
+  font-family: 'JetBrains Mono', monospace; color: #c9d1d9;
+}
+.mention-item.sel, .mention-item:hover { background: #1f6feb33; color: #e6edf3; }
+.mention-at { color: #5398ff; }
+.mention-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Watch mode toggle */
 .watch-btn { font-size: 12px; }
 .watch-btn.watch-on { color: #3fb950; border-color: #238636; background: #23863622; }

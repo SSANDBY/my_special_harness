@@ -319,10 +319,36 @@ function drainEdits() {
   return { count, ctx: `[The user edited ${count} file(s) in the IDE. These are the current editor contents (may include unsaved changes):]\n\n${blocks.join('\n\n')}` };
 }
 
-function buildPrompt(userText) {
+const MENTION_RE = /@([A-Za-z0-9_][\w./-]*)/g;
+const MAX_MENTION_FILES = 8;
+const MAX_MENTION_SIZE = 100_000;
+const MAX_MENTION_CTX = 20_000;
+
+async function expandMentions(text) {
+  const seen = new Set();
+  const blocks = [];
+  for (const m of String(text).matchAll(MENTION_RE)) {
+    const rel = m[1];
+    if (seen.has(rel) || blocks.length >= MAX_MENTION_FILES) continue;
+    seen.add(rel);
+    try {
+      const p = safePath(rel);
+      const st = await fsp.stat(p);
+      if (!st.isFile() || st.size > MAX_MENTION_SIZE) continue;
+      let content = await fsp.readFile(p, 'utf8');
+      if (content.length > MAX_MENTION_CTX) content = content.slice(0, MAX_MENTION_CTX) + '\n…(truncated)';
+      blocks.push(`--- ${rel} ---\n\`\`\`\n${content}\n\`\`\``);
+    } catch { /* not a file */ }
+  }
+  return blocks;
+}
+
+async function buildPrompt(userText) {
   const d = drainEdits();
-  if (!d) return userText;
-  return `${d.ctx}\n\n[User request]\n${userText}`;
+  const mentions = await expandMentions(userText);
+  let out = d ? `${d.ctx}\n\n[User request]\n${userText}` : userText;
+  if (mentions.length) out += `\n\n[Files attached via @mention — current contents:]\n${mentions.join('\n\n')}`;
+  return out;
 }
 
 // ---- Watch mode: proactively review IDE edits ----
@@ -552,7 +578,7 @@ wss.on('connection', (ws) => {
           chat.updatedAt = Date.now();
           broadcastChats();
         }
-        await acp.prompt(buildPrompt(msg.prompt));
+        await acp.prompt(await buildPrompt(msg.prompt));
       } catch (e) {
         ws.send(JSON.stringify({ type: 'chat-error', error: String(e?.message || e) }));
       }

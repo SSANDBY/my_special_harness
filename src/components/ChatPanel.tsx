@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { sendWS, subscribeWS } from '../socket';
 
 type Item =
@@ -33,6 +33,10 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [mode, setMode] = useState('bypass');
   const [usage, setUsage] = useState<{ used: number; size: number } | null>(null);
   const [watch, setWatch] = useState(() => localStorage.getItem('watch') !== 'off');
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [selIdx, setSelIdx] = useState(0);
+  const [fileList, setFileList] = useState<string[] | null>(null);
+  const fileListAt = useRef(0);
   const textIdx = useRef(-1);
   const thoughtIdx = useRef(-1);
   const userTextIdx = useRef(-1);
@@ -209,6 +213,66 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
 
   const retryMsg = (text: string) => dispatch(text);
 
+  // ---- @file mentions ----
+  const ensureFiles = () => {
+    if (fileList && Date.now() - fileListAt.current < 10000) return;
+    fetch('/api/files').then((r) => r.json()).then((j) => {
+      fileListAt.current = Date.now();
+      setFileList((Array.isArray(j) ? j : j.files ?? []).filter((f: any) => !f.dir).map((f: any) => f.path));
+    }).catch(() => {});
+  };
+
+  const detectMention = (ta: HTMLTextAreaElement) => {
+    const pos = ta.selectionStart ?? 0;
+    const before = ta.value.slice(0, pos);
+    const m = /(^|\s)@([\w./-]*)$/.exec(before);
+    if (m) {
+      setMention({ start: pos - m[2].length - 1, query: m[2] });
+      setSelIdx(0);
+      ensureFiles();
+    } else {
+      setMention(null);
+    }
+  };
+
+  const mentionMatches = mention
+    ? (fileList ?? [])
+        .filter((p) => p.toLowerCase().includes(mention.query.toLowerCase()))
+        .sort((a, b) => {
+          const qa = mention.query.toLowerCase();
+          const sa = a.toLowerCase().startsWith(qa) ? 0 : 1;
+          const sb = b.toLowerCase().startsWith(qa) ? 0 : 1;
+          return sa - sb || a.length - b.length || a.localeCompare(b);
+        })
+        .slice(0, 12)
+    : [];
+
+  const pickMention = (path: string) => {
+    if (!mention) return;
+    const ta = inputRef.current;
+    const caret = ta?.selectionStart ?? input.length;
+    const next = input.slice(0, mention.start) + `@${path} ` + input.slice(caret);
+    setInput(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      const p = mention.start + path.length + 2;
+      ta?.focus();
+      ta?.setSelectionRange(p, p);
+    });
+  };
+
+  const onInputKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mention && mentionMatches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSelIdx((i) => (i + 1) % mentionMatches.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSelIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickMention(mentionMatches[selIdx]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMention(null); return; }
+    } else if (mention && e.key === 'Escape') {
+      setMention(null); return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  };
+
   const clear = () => { sendWS({ type: 'chat-new' }); };
 
   return (
@@ -243,12 +307,29 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
         <div ref={bottomRef} />
       </div>
       <div className="chat-input">
+        {mention && mentionMatches.length > 0 && (
+          <div className="mention-pop">
+            {mentionMatches.map((p, i) => (
+              <div
+                key={p}
+                className={`mention-item${i === selIdx ? ' sel' : ''}`}
+                onMouseDown={(e) => { e.preventDefault(); pickMention(p); }}
+                onMouseEnter={() => setSelIdx(i)}
+              >
+                <span className="mention-at">@</span>
+                <span className="mention-path">{p}</span>
+              </div>
+            ))}
+          </div>
+        )}
         <textarea
           ref={inputRef}
           value={input}
-          placeholder={running ? 'Harness is working…' : 'Ask Harness to do something…'}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+          placeholder={running ? 'Harness is working…' : 'Ask Harness to do something…  (@ to attach a file)'}
+          onChange={(e) => { setInput(e.target.value); detectMention(e.target); }}
+          onKeyUp={(e) => detectMention(e.target as HTMLTextAreaElement)}
+          onClick={(e) => detectMention(e.target as HTMLTextAreaElement)}
+          onKeyDown={onInputKeyDown}
           rows={2}
         />
         <button onClick={send} disabled={running || !input.trim()}>{running ? '…' : 'Send'}</button>
