@@ -27,3 +27,7 @@ dist-ssr
 .devin-ide-tombstones.json
 workspace/
 .ultimate-harness-keys.json
+
+# per-chat workspaces
+chats/
+.ide-chats.json

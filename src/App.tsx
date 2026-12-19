@@ -10,7 +10,7 @@ import SettingsPanel from './components/SettingsPanel';
 import CommandPalette from './components/CommandPalette';
 import type { Cmd } from './components/CommandPalette';
 import ErrorBoundary from './ErrorBoundary';
-import { onWSStatus, sendWS } from './socket';
+import { onWSStatus, sendWS, subscribeWS } from './socket';
 import './App.css';
 
 export default function App() {
@@ -61,7 +61,11 @@ export default function App() {
 
   useEffect(() => {
     fetch('/api/workspace').then((r) => r.json()).then((j) => setWorkspace(j.path)).catch(() => {});
-    return onWSStatus(setWsConnected);
+    const unsubStatus = onWSStatus(setWsConnected);
+    const unsubWs = subscribeWS((msg) => {
+      if (msg.type === 'workspace-changed' && msg.path) setWorkspace(msg.path);
+    });
+    return () => { unsubStatus(); unsubWs(); };
   }, []);
 
   const openFile = (p: string, line?: number) => setOpenRequest({ path: p, line, n: Date.now() });

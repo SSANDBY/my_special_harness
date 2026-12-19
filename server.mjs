@@ -6,6 +6,7 @@ import { spawn, execFile } from 'child_process';
 import pty from 'node-pty';
 import fsp from 'fs/promises';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,8 +34,9 @@ app.use(express.json({ limit: '20mb' }));
 const IGNORE = new Set(['node_modules', '.git', 'dist', '.next', '.vite', 'coverage', '.ultimate-harness-keys.json']);
 
 function safePath(rel) {
-  const p = path.resolve(WORKSPACE, rel || '.');
-  if (p !== WORKSPACE && !p.startsWith(WORKSPACE + path.sep)) throw new Error('path escapes workspace');
+  const W = currentWs();
+  const p = path.resolve(W, rel || '.');
+  if (p !== W && !p.startsWith(W + path.sep)) throw new Error('path escapes workspace');
   return p;
 }
 
@@ -51,7 +53,7 @@ async function listFiles(dir, base = dir, out = []) {
 }
 
 app.get('/api/files', async (_req, res) => {
-  try { res.json(await listFiles(WORKSPACE)); }
+  try { res.json(await listFiles(currentWs())); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -81,7 +83,7 @@ app.delete('/api/file', async (req, res) => {
 app.post('/api/mkdir', async (req, res) => {
   try {
     const p = safePath(req.body.path);
-    if (p === WORKSPACE) throw new Error('cannot create workspace root');
+    if (p === currentWs()) throw new Error('cannot create workspace root');
     await fsp.mkdir(p, { recursive: true });
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -93,7 +95,7 @@ app.post('/api/rename', async (req, res) => {
     if (!from || !to) return res.status(400).json({ error: 'from and to required' });
     const fp = safePath(from);
     const tp = safePath(to);
-    if (fp === WORKSPACE || tp === WORKSPACE) throw new Error('cannot rename workspace root');
+    if (fp === currentWs() || tp === currentWs()) throw new Error('cannot rename workspace root');
     await fsp.mkdir(path.dirname(tp), { recursive: true });
     await fsp.rename(fp, tp);
     res.json({ ok: true });
@@ -118,6 +120,7 @@ app.get('/api/fs-list', async (req, res) => {
 app.get('/api/search', async (req, res) => {
   const q = String(req.query.q || '');
   if (!q) return res.json([]);
+  const W = currentWs();
   const results = [];
   const lower = q.toLowerCase();
   async function walk(dir) {
@@ -136,21 +139,21 @@ app.get('/api/search', async (req, res) => {
         const lines = text.split('\n');
         for (let i = 0; i < lines.length && results.length < 100; i++) {
           if (lines[i].toLowerCase().includes(lower)) {
-            results.push({ path: path.relative(WORKSPACE, full), line: i + 1, text: lines[i].trim().slice(0, 200) });
+            results.push({ path: path.relative(W, full), line: i + 1, text: lines[i].trim().slice(0, 200) });
           }
         }
       } catch { /* binary etc */ }
     }
   }
-  await walk(WORKSPACE);
+  await walk(W);
   res.json(results);
 });
 
 // Git status
 app.get('/api/git', (_req, res) => {
-  execFile('git', ['-C', WORKSPACE, 'rev-parse', '--abbrev-ref', 'HEAD'], (e1, stdout) => {
+  execFile('git', ['-C', currentWs(), 'rev-parse', '--abbrev-ref', 'HEAD'], (e1, stdout) => {
     if (e1) return res.json({ git: false });
-    execFile('git', ['-C', WORKSPACE, 'status', '--porcelain'], (e2, out) => {
+    execFile('git', ['-C', currentWs(), 'status', '--porcelain'], (e2, out) => {
       const changed = e2 ? 0 : out.split('\n').filter(Boolean).length;
       res.json({ git: true, branch: stdout.trim(), changed });
     });
@@ -159,7 +162,7 @@ app.get('/api/git', (_req, res) => {
 
 // Git changed files
 app.get('/api/git/files', (_req, res) => {
-  execFile('git', ['-C', WORKSPACE, 'status', '--porcelain'], (e, stdout) => {
+  execFile('git', ['-C', currentWs(), 'status', '--porcelain'], (e, stdout) => {
     if (e) return res.json({ git: false, files: [] });
     const files = stdout.split('\n').filter(Boolean).map((line) => {
       let p = line.slice(3);
@@ -174,11 +177,12 @@ app.get('/api/git/files', (_req, res) => {
 // Git diff for one file (tracked vs HEAD; untracked shown as all-added)
 app.get('/api/git/diff', (req, res) => {
   const rel = String(req.query.path || '');
-  const p = path.resolve(WORKSPACE, rel);
-  if (!rel || (p !== WORKSPACE && !p.startsWith(WORKSPACE + path.sep))) {
+  const W = currentWs();
+  const p = path.resolve(W, rel);
+  if (!rel || (p !== W && !p.startsWith(W + path.sep))) {
     return res.status(400).json({ error: 'bad path' });
   }
-  execFile('git', ['-C', WORKSPACE, 'diff', 'HEAD', '--', rel], (e1, out1) => {
+  execFile('git', ['-C', currentWs(), 'diff', 'HEAD', '--', rel], (e1, out1) => {
     if (out1 && out1.trim()) return res.json({ diff: out1 });
     execFile('git', ['diff', '--no-index', '--', '/dev/null', p], (_e2, out2) => {
       res.json({ diff: out2 || '(no differences)' });
@@ -190,9 +194,9 @@ app.get('/api/git/diff', (req, res) => {
 app.post('/api/git/commit', (req, res) => {
   const msg = String(req.body?.message || '').trim();
   if (!msg) return res.status(400).json({ error: 'commit message required' });
-  execFile('git', ['-C', WORKSPACE, 'add', '-A'], (e1) => {
+  execFile('git', ['-C', currentWs(), 'add', '-A'], (e1) => {
     if (e1) return res.status(500).json({ error: e1.message });
-    execFile('git', ['-C', WORKSPACE, 'commit', '-m', msg], (e2, so, se) => {
+    execFile('git', ['-C', currentWs(), 'commit', '-m', msg], (e2, so, se) => {
       if (e2 && !so.trim()) return res.status(500).json({ error: (se || e2.message).trim() });
       res.json({ ok: true, output: (so + se).trim() });
     });
@@ -253,6 +257,56 @@ async function saveTombstones() {
   try { await fsp.writeFile(TOMBSTONE_FILE, JSON.stringify([...tombstones])); } catch {}
 }
 
+// ---- Per-chat workspaces ----
+// Each chat gets its own directory under ROOT/chats/ (or a custom dir).
+// The "workspace" for all file APIs, git, search, watcher, terminal and
+// agent cwd is whichever chat is active.
+const CHATS_DIR = path.join(ROOT, 'chats');
+const CHAT_STORE = path.join(ROOT, '.ide-chats.json');
+
+function slug(s) { return String(s).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48) || 'chat'; }
+function chatDir(chat) {
+  if (chat.dir) return chat.dir;
+  return path.join(CHATS_DIR, slug(chat.sessionId || chat.key));
+}
+function currentWs() {
+  const c = activeChatKey ? chats.get(activeChatKey) : null;
+  const d = c ? chatDir(c) : WORKSPACE;
+  fsp.mkdir(d, { recursive: true }).catch(() => {});
+  return d;
+}
+
+// persist chat -> dir mapping so restarts restore each chat's tree
+async function saveChatStore() {
+  try {
+    await fsp.writeFile(CHAT_STORE, JSON.stringify(
+      [...chats.values()].map((c) => ({
+        key: c.key, sessionId: c.sessionId, title: c.title,
+        updatedAt: c.updatedAt, dir: chatDir(c),
+      })), null, 1));
+  } catch {}
+}
+try {
+  const stored = JSON.parse(await fsp.readFile(CHAT_STORE, 'utf8'));
+  for (const s of stored) {
+    if (!s.sessionId || tombstones.has(s.sessionId)) continue;
+    const chat = { key: s.key || `s-${s.sessionId}`, sessionId: s.sessionId, title: s.title || '', updatedAt: s.updatedAt || Date.now(), unloaded: true, dir: s.dir };
+    chats.set(chat.key, chat);
+    if (!activeChatKey) { activeChatKey = chat.key; acp.sessionId = chat.sessionId; }
+  }
+} catch {}
+
+let watchedDir = null;
+function syncWorkspace() {
+  const d = currentWs();
+  if (d !== watchedDir) {
+    watchedDir = d;
+    userEdits.clear();
+    startWatcher(d);
+    broadcast({ type: 'workspace-changed', path: d });
+  }
+}
+
 function chatList() {
   return [...chats.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -261,11 +315,14 @@ function chatListMsg() {
   return {
     type: 'chat-list',
     active: activeChatKey,
+    workspace: currentWs(),
     chats: chatList().map((c) => ({ key: c.key, title: c.title || 'New chat', updatedAt: c.updatedAt })),
   };
 }
 
 function broadcastChats() {
+  saveChatStore();
+  syncWorkspace();
   broadcast(chatListMsg());
 }
 
@@ -277,7 +334,8 @@ function registerChat(sessionId, title, updatedAt) {
   return chat;
 }
 
-// Pull Devin's own session list — survives restarts, has real titles
+// Pull Devin's own session list — refreshes titles for legacy workspace chats.
+// Per-chat workspaces are tracked in .ide-chats.json (chatStore) instead.
 async function syncFromAgent() {
   if (!acp.proc) return;
   try {
@@ -285,12 +343,8 @@ async function syncFromAgent() {
     for (const s of res?.sessions ?? []) {
       if (s.cwd !== WORKSPACE) continue;
       if (s._meta?.['cognition.ai/hasUserMessages'] === false) continue;
-      registerChat(s.sessionId, s.title, Date.parse(s.updatedAt) || Date.now());
-    }
-    if (!activeChatKey && chats.size) {
-      const first = chatList()[0];
-      activeChatKey = first.key;
-      acp.sessionId = first.sessionId;
+      const chat = registerChat(s.sessionId, s.title, Date.parse(s.updatedAt) || Date.now());
+      if (chat && !chat.dir) chat.dir = WORKSPACE; // legacy chats keep the shared tree
     }
     broadcastChats();
   } catch { /* session/list unsupported */ }
@@ -301,7 +355,7 @@ async function loadChat(chat) {
   acp.sessionId = chat.sessionId;
   acp.loadingSid = chat.sessionId;
   try {
-    await acp.request('session/load', { sessionId: chat.sessionId, cwd: WORKSPACE, mcpServers: [] });
+    await acp.request('session/load', { sessionId: chat.sessionId, cwd: chatDir(chat), mcpServers: [] });
     chat.unloaded = false;
   } finally {
     // replay events may trail the response briefly
@@ -312,8 +366,12 @@ async function loadChat(chat) {
 async function newChat() {
   if (!acp.proc) acp.start();
   await acp.ready;
-  const res = await acp.request('session/new', { cwd: WORKSPACE, mcpServers: [] });
+  // each chat gets its own workspace directory
+  const dir = path.join(CHATS_DIR, slug(randomUUID()));
+  await fsp.mkdir(dir, { recursive: true });
+  const res = await acp.request('session/new', { cwd: dir, mcpServers: [] });
   const chat = registerChat(res.sessionId, '', Date.now());
+  chat.dir = dir;
   chat.unloaded = false;
   chats.delete(chat.key);
   chats.set(chat.key, chat); // refresh order
@@ -544,7 +602,7 @@ const acp = {
     if (this.sessionId) return this.sessionId;
     // wait for initialize to settle
     await new Promise((r) => setTimeout(r, 500));
-    const res = await this.request('session/new', { cwd: WORKSPACE, mcpServers: [] });
+    const res = await this.request('session/new', { cwd: currentWs(), mcpServers: [] });
     this.sessionId = res.sessionId;
     return this.sessionId;
   },
@@ -594,7 +652,7 @@ function createTerminal(ws) {
   const id = `t${++termId}`;
   const shell = process.env.SHELL || '/bin/bash';
   const term = pty.spawn(shell, [], {
-    name: 'xterm-256color', cwd: WORKSPACE, cols: 120, rows: 30,
+    name: 'xterm-256color', cwd: currentWs(), cols: 120, rows: 30,
     env: { ...process.env, TERM: 'xterm-256color' },
   });
   terminals.set(id, term);
@@ -670,24 +728,29 @@ wss.on('connection', (ws) => {
   });
 });
 
-// ---- Workspace switching ----
+// ---- Workspace switching (applies to the active chat, or global fallback) ----
 app.post('/api/workspace', async (req, res) => {
   const dir = path.resolve(String(req.body.path || ''));
   try {
     const st = await fsp.stat(dir);
     if (!st.isDirectory()) throw new Error('not a directory');
   } catch (e) { return res.status(400).json({ error: e.message }); }
-  WORKSPACE = dir;
   userEdits.clear();
-  chats.clear();
-  activeChatKey = null;
-  startWatcher(dir);
+  const c = activeChatKey ? chats.get(activeChatKey) : null;
+  if (c) {
+    c.dir = dir; // custom workspace for this chat
+    saveChatStore();
+  } else {
+    WORKSPACE = dir;
+    chats.clear();
+    activeChatKey = null;
+    acp.reset(); // new session on next prompt
+  }
   for (const [id, t] of terminals) { try { t.kill(); } catch {} terminals.delete(id); }
-  acp.reset(); // new session on next prompt
-  broadcast({ type: 'workspace-changed', path: dir });
+  syncWorkspace();
   res.json({ ok: true, path: dir });
 });
-app.get('/api/workspace', (_req, res) => res.json({ path: WORKSPACE }));
+app.get('/api/workspace', (_req, res) => res.json({ path: currentWs() }));
 
 // ---- File watcher ----
 let gitTimer = null;
@@ -704,12 +767,12 @@ function startWatcher(dir) {
   });
 }
 let watcher = null;
-startWatcher(WORKSPACE);
+syncWorkspace();
 
 // Pre-start agent so first message is fast, then sync persisted sessions
 acp.start();
 acp.ready.then(syncFromAgent).catch(() => {});
 
 server.listen(PORT, () => {
-  console.log(`API+WS on http://localhost:${PORT}  workspace: ${WORKSPACE}`);
+  console.log(`API+WS on http://localhost:${PORT}  workspace: ${currentWs()}`);
 });
