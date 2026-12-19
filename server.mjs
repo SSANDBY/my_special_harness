@@ -157,6 +157,48 @@ app.get('/api/git', (_req, res) => {
   });
 });
 
+// Git changed files
+app.get('/api/git/files', (_req, res) => {
+  execFile('git', ['-C', WORKSPACE, 'status', '--porcelain'], (e, stdout) => {
+    if (e) return res.json({ git: false, files: [] });
+    const files = stdout.split('\n').filter(Boolean).map((line) => {
+      let p = line.slice(3);
+      if (p.includes(' -> ')) p = p.split(' -> ').pop();
+      const code = (line[0] + line[1]).trim() || '?';
+      return { path: p.replace(/^"|"$/g, ''), status: code === '??' ? '?' : code };
+    });
+    res.json({ git: true, files });
+  });
+});
+
+// Git diff for one file (tracked vs HEAD; untracked shown as all-added)
+app.get('/api/git/diff', (req, res) => {
+  const rel = String(req.query.path || '');
+  const p = path.resolve(WORKSPACE, rel);
+  if (!rel || (p !== WORKSPACE && !p.startsWith(WORKSPACE + path.sep))) {
+    return res.status(400).json({ error: 'bad path' });
+  }
+  execFile('git', ['-C', WORKSPACE, 'diff', 'HEAD', '--', rel], (e1, out1) => {
+    if (out1 && out1.trim()) return res.json({ diff: out1 });
+    execFile('git', ['diff', '--no-index', '--', '/dev/null', p], (_e2, out2) => {
+      res.json({ diff: out2 || '(no differences)' });
+    });
+  });
+});
+
+// Git commit all changes
+app.post('/api/git/commit', (req, res) => {
+  const msg = String(req.body?.message || '').trim();
+  if (!msg) return res.status(400).json({ error: 'commit message required' });
+  execFile('git', ['-C', WORKSPACE, 'add', '-A'], (e1) => {
+    if (e1) return res.status(500).json({ error: e1.message });
+    execFile('git', ['-C', WORKSPACE, 'commit', '-m', msg], (e2, so, se) => {
+      if (e2 && !so.trim()) return res.status(500).json({ error: (se || e2.message).trim() });
+      res.json({ ok: true, output: (so + se).trim() });
+    });
+  });
+});
+
 // ---- API keys ----
 app.get('/api/keys', (_req, res) => {
   res.json(Object.entries(apiKeys).map(([name, value]) => ({

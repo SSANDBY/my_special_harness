@@ -95,6 +95,11 @@ export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOp
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [git, setGit] = useState<GitInfo>({ git: false });
+  const [view, setView] = useState<'files' | 'git'>('files');
+  const [gitFiles, setGitFiles] = useState<{ path: string; status: string }[]>([]);
+  const [diff, setDiff] = useState<{ path: string; diff: string } | null>(null);
+  const [commitMsg, setCommitMsg] = useState('');
+  const [committing, setCommitting] = useState(false);
   const [creating, setCreating] = useState<Creating | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -103,8 +108,37 @@ export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOp
 
   const load = () => fetch('/api/files').then((r) => r.json()).then(setEntries).catch(() => {});
   const loadGit = () => fetch('/api/git').then((r) => r.json()).then(setGit).catch(() => {});
+  const loadGitFiles = () => fetch('/api/git/files').then((r) => r.json()).then((j) => setGitFiles((j.files ?? []).filter((f: any) => !f.path.endsWith('/')))).catch(() => {});
 
   useEffect(() => { load(); loadGit(); }, [workspace]);
+
+  // refresh changed-files list while git view is open
+  useEffect(() => {
+    if (view !== 'git') return;
+    loadGitFiles();
+    const t = setInterval(loadGitFiles, 8000);
+    return () => clearInterval(t);
+  }, [view, workspace]);
+
+  const openDiff = (p: string) => {
+    fetch(`/api/git/diff?path=${encodeURIComponent(p)}`).then((r) => r.json())
+      .then((j) => setDiff({ path: p, diff: j.diff ?? '' })).catch(() => {});
+  };
+
+  const commit = async () => {
+    const msg = commitMsg.trim();
+    if (!msg || committing) return;
+    setCommitting(true);
+    try {
+      const r = await fetch('/api/git/commit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg }),
+      });
+      const j = await r.json();
+      if (j.ok) { setCommitMsg(''); load(); loadGit(); loadGitFiles(); }
+      else setError(j.error || 'commit failed');
+    } finally { setCommitting(false); }
+  };
 
   useEffect(() => subscribeWS((msg) => {
     if (msg.type === 'file-changed') load();
@@ -250,14 +284,48 @@ export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOp
           {onCollapse && <button className="tree-act" title="Hide explorer" onClick={onCollapse}>–</button>}
         </span>
       </div>
-      <div className="file-tree-search">
-        <input
-          placeholder="Search files & content…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
+      {git.git && (
+        <div className="explorer-tabs">
+          <button className={view === 'files' ? 'on' : ''} onClick={() => setView('files')}>Files</button>
+          <button className={view === 'git' ? 'on' : ''} onClick={() => setView('git')}>
+            Git{git.changed ? ` · ${git.changed}` : ''}
+          </button>
+        </div>
+      )}
+      {view === 'files' && (
+        <div className="file-tree-search">
+          <input
+            placeholder="Search files & content…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      )}
       <div className="file-tree-body">
+        {view === 'git' ? (
+          <>
+            {error && <div className="tree-error">{error}</div>}
+            {gitFiles.length === 0 && <div className="tree-empty">working tree clean</div>}
+            {gitFiles.map((f) => (
+              <div key={f.path} className="git-file" onClick={() => openDiff(f.path)} title={f.path}>
+                <span className={`git-badge st-${f.status}`}>{f.status}</span>
+                <span className="fi-name">{f.path}</span>
+              </div>
+            ))}
+            <div className="git-commit">
+              <input
+                placeholder="commit message…"
+                value={commitMsg}
+                onChange={(e) => setCommitMsg(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+              />
+              <button onClick={commit} disabled={!commitMsg.trim() || committing}>
+                {committing ? '…' : 'Commit'}
+              </button>
+            </div>
+          </>
+        ) : (
+        <>
         {error && <div className="tree-error">{error}</div>}
         {creating && (
           <div className="tree-row">
@@ -304,7 +372,30 @@ export default function FileTree({ onOpen, workspace, fill, onCollapse }: { onOp
             {fileEntries.length === 0 && <div className="tree-empty">workspace is empty</div>}
           </>
         )}
+        </>
+        )}
       </div>
+      {diff && (
+        <div className="diff-overlay" onClick={() => setDiff(null)}>
+          <div className="diff-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="diff-head">
+              <span className="diff-path">{diff.path}</span>
+              <button className="diff-close" onClick={() => setDiff(null)}>×</button>
+            </div>
+            <div className="diff-body">
+              {diff.diff.split('\n').map((l, i) => (
+                <div key={i} className={
+                  l.startsWith('+') && !l.startsWith('+++') ? 'dl-add'
+                  : l.startsWith('-') && !l.startsWith('---') ? 'dl-del'
+                  : l.startsWith('@@') ? 'dl-hunk'
+                  : l.startsWith('diff ') || l.startsWith('index ') || l.startsWith('---') || l.startsWith('+++') ? 'dl-meta'
+                  : ''
+                }>{l || ' '}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
