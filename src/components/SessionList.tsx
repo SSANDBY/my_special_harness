@@ -6,6 +6,7 @@ interface ChatInfo { key: string; title: string; updatedAt: number }
 export default function SessionList({ width, onCollapse }: { width?: number; onCollapse?: () => void }) {
   const [chats, setChats] = useState<ChatInfo[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = subscribeWS((msg) => {
@@ -32,9 +33,24 @@ export default function SessionList({ width, onCollapse }: { width?: number; onC
             key={c.key}
             className={`session-item ${c.key === active ? 'active' : ''}`}
             onClick={() => sendWS({ type: 'chat-switch', key: c.key })}
-            title={c.title}
+            onDoubleClick={() => setRenaming(c.key)}
+            title={`${c.title} (double-click to rename)`}
           >
-            <span className="session-title">{c.title}</span>
+            {renaming === c.key ? (
+              <input
+                className="session-rename"
+                defaultValue={c.title}
+                autoFocus
+                onClick={(e) => e.stopPropagation()}
+                onBlur={(e) => { sendWS({ type: 'chat-rename', key: c.key, title: e.target.value }); setRenaming(null); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  if (e.key === 'Escape') setRenaming(null);
+                }}
+              />
+            ) : (
+              <span className="session-title">{c.title}</span>
+            )}
             <button
               className="session-del"
               title="Delete chat"

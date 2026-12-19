@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, KeyboardEvent, ReactNode } from 'react';
+import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from 'react';
 import { sendWS, subscribeWS } from '../socket';
 
 type Item =
@@ -11,6 +11,36 @@ type Item =
   | { kind: 'error'; text: string };
 
 interface PastedImage { name: string; mimeType: string; data: string }
+
+// short chime when the agent finishes (resumes AudioContext after first user gesture)
+let actx: AudioContext | null = null;
+function chime() {
+  try {
+    actx ??= new AudioContext();
+    if (actx.state === 'suspended') void actx.resume();
+    const t = actx.currentTime;
+    [660, 880, 1320].forEach((f, i) => {
+      const o = actx!.createOscillator();
+      const g = actx!.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      const s = t + i * 0.08;
+      g.gain.setValueAtTime(0.0001, s);
+      g.gain.exponentialRampToValueAtTime(0.12, s + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, s + 0.3);
+      o.connect(g); g.connect(actx!.destination);
+      o.start(s); o.stop(s + 0.35);
+    });
+  } catch { /* audio unavailable */ }
+}
+
+function flashTitle() {
+  if (!document.hidden) return;
+  const orig = document.title;
+  document.title = '● Ultimate Harness — done';
+  const restore = () => { document.title = orig; document.removeEventListener('visibilitychange', restore); window.removeEventListener('focus', restore); };
+  document.addEventListener('visibilitychange', restore);
+  window.addEventListener('focus', restore);
+}
 
 const MODES = [
   { id: 'bypass', label: 'Bypass' },
@@ -40,6 +70,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [fileList, setFileList] = useState<string[] | null>(null);
   const fileListAt = useRef(0);
   const [images, setImages] = useState<PastedImage[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const textIdx = useRef(-1);
   const thoughtIdx = useRef(-1);
   const userTextIdx = useRef(-1);
@@ -158,6 +189,8 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
         userTextIdx.current = -1;
         toolIdx.current.clear();
         if (msg.type === 'chat-error') patch((c) => c.push({ kind: 'error', text: msg.error }));
+        chime();
+        flashTitle();
       }
     });
     return unsub;
@@ -229,6 +262,27 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const editMsg = (text: string) => {
     setInput(text);
     inputRef.current?.focus();
+  };
+
+  // insert @path mention at the caret (used by drag & drop from the file tree)
+  const insertPath = (p: string) => {
+    const ta = inputRef.current;
+    const pos = ta?.selectionStart ?? input.length;
+    const next = input.slice(0, pos) + `@${p} ` + input.slice(pos);
+    setInput(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      const c = pos + p.length + 2;
+      ta?.focus();
+      ta?.setSelectionRange(c, c);
+    });
+  };
+
+  const onDropFile = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const p = e.dataTransfer.getData('application/x-ide-path');
+    if (p) insertPath(p);
   };
 
   const retryMsg = (text: string) => dispatch(text);
@@ -357,7 +411,14 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
         ))}
         <div ref={bottomRef} />
       </div>
-      <div className="chat-input">
+      <div
+        className={`chat-input${dragOver ? ' drag-over' : ''}`}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-ide-path')) { e.preventDefault(); setDragOver(true); }
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onDropFile}
+      >
         {mention && mentionMatches.length > 0 && (
           <div className="mention-pop">
             {mentionMatches.map((p, i) => (

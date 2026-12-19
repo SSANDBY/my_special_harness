@@ -615,6 +615,36 @@ body {
 }
 .suggestion:hover { border-color: #5398ff; color: #e6edf3; transform: translateY(-1px); }
 
+/* ---------- Split editor ---------- */
+.editor-split { display: flex; height: 100%; min-height: 0; }
+.split-pane { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+.split-pane > div:not(.split-head) { flex: 1; min-height: 0; }
+.split-pane .editor-empty { flex: 1; height: auto; }
+.split-head {
+  display: flex; align-items: center; height: 26px; padding: 0 10px; flex-shrink: 0;
+  border-bottom: 1px solid #21262d; background: #0d1117;
+}
+.split-head select {
+  flex: 1; background: #161b22; color: #8b949e; border: 1px solid #21262d;
+  border-radius: 6px; font-size: 11px; padding: 2px 6px; outline: none;
+}
+.editor-split .vsplitter { align-self: stretch; flex-shrink: 0; }
+
+/* ---------- Chat drop target ---------- */
+.chat-input.drag-over { outline: 2px dashed #5398ff; outline-offset: -2px; background: rgba(83,152,255,.06); }
+.chat-input.drag-over::after {
+  content: 'Drop file to mention it'; position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; color: #5398ff; pointer-events: none;
+}
+.chat-input { position: relative; }
+
+/* ---------- Session rename ---------- */
+.session-rename {
+  flex: 1; min-width: 0; background: #0d1117; border: 1px solid #1f6feb;
+  border-radius: 5px; color: #e6edf3; font-size: 12px; padding: 2px 6px; outline: none;
+}
+
 /* ---------- Collapsible strips ---------- */
 .collapse-strip {
   flex-shrink: 0; display: flex; align-items: center; justify-content: center;

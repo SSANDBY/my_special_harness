@@ -61,6 +61,8 @@ export default function App() {
     { label: 'Toggle editor', run: () => toggle('editor') },
     { label: 'Toggle terminal', run: () => toggle('term') },
     { label: 'Save current file', hint: 'Ctrl+S', run: () => window.dispatchEvent(new Event('ide-save')) },
+    { label: 'Find in file', hint: 'Ctrl+F', run: () => window.dispatchEvent(new Event('ide-find')) },
+    { label: 'Toggle split editor', run: () => window.dispatchEvent(new Event('ide-split')) },
     { label: 'New chat', run: () => sendWS({ type: 'chat-new' }) },
     { label: 'Toggle watch mode', run: () => sendWS({ type: 'watch', enabled: !localStorage.getItem('watch') }), hint: 'via chat' },
   ];

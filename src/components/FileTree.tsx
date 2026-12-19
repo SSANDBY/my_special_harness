@@ -262,7 +262,13 @@ export default function FileTree({ onOpen, workspace, fill, width, onCollapse }:
             className="tree-file"
             style={{ paddingLeft: 22 + depth * 14 }}
             onClick={() => onOpen(n.path)}
-            title={n.path}
+            onDragStart={(e) => {
+              e.dataTransfer.setData('application/x-ide-path', n.path);
+              e.dataTransfer.setData('text/plain', n.path);
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            draggable
+            title={`${n.path} — drag into chat to mention`}
           >
             <FileBadge name={n.name} />
             <span className="fi-name">{n.name}</span>
@@ -354,7 +360,13 @@ export default function FileTree({ onOpen, workspace, fill, width, onCollapse }:
                 <div className="tree-dir">files</div>
                 {filtered.map((f) => (
                   <div key={f.path} className="tree-row">
-                    <div className="tree-file" style={{ paddingLeft: 22 }} onClick={() => onOpen(f.path)} title={f.path}>
+                    <div className="tree-file" style={{ paddingLeft: 22 }} onClick={() => onOpen(f.path)}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-ide-path', f.path);
+                        e.dataTransfer.setData('text/plain', f.path);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      draggable title={`${f.path} — drag into chat to mention`}>
                       <FileBadge name={f.name} />
                       <span className="fi-name">{f.path}</span>
                     </div>

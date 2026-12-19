@@ -700,6 +700,10 @@ wss.on('connection', (ws) => {
       }
     } else if (msg.type === 'chat-delete') {
       deleteChat(msg.key);
+    } else if (msg.type === 'chat-rename') {
+      const c = chats.get(msg.key);
+      const t = String(msg.title || '').trim().slice(0, 80);
+      if (c && t) { c.title = t; broadcastChats(); }
     } else if (msg.type === 'chat-list-request') {
       ws.send(JSON.stringify(chatListMsg()));
     } else if (msg.type === 'user-edit') {
