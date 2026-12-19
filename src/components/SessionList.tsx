@@ -3,7 +3,7 @@ import { sendWS, subscribeWS } from '../socket';
 
 interface ChatInfo { key: string; title: string; updatedAt: number }
 
-export default function SessionList({ onCollapse }: { onCollapse?: () => void }) {
+export default function SessionList({ width, onCollapse }: { width?: number; onCollapse?: () => void }) {
   const [chats, setChats] = useState<ChatInfo[]>([]);
   const [active, setActive] = useState<string | null>(null);
 
@@ -19,7 +19,7 @@ export default function SessionList({ onCollapse }: { onCollapse?: () => void })
   }, []);
 
   return (
-    <div className="session-list">
+    <div className="session-list" style={width ? { width } : undefined}>
       <div className="session-list-header">
         <span>Chats</span>
         <button className="tree-act" title="New chat" onClick={() => sendWS({ type: 'chat-new' })}>+</button>

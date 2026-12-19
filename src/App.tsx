@@ -24,13 +24,15 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatW, setChatW] = useState(() => Number(localStorage.getItem('chatW')) || 580);
   const [filesW, setFilesW] = useState(() => Number(localStorage.getItem('filesW')) || 230);
+  const [sessW, setSessW] = useState(() => Number(localStorage.getItem('sessW')) || 180);
   const toggle = (k: keyof typeof col) => setCol((c) => ({ ...c, [k]: !c[k] }));
 
   // persist panel sizes
   useEffect(() => {
     localStorage.setItem('chatW', String(chatW));
     localStorage.setItem('filesW', String(filesW));
-  }, [chatW, filesW]);
+    localStorage.setItem('sessW', String(sessW));
+  }, [chatW, filesW, sessW]);
 
   // keyboard shortcuts
   useEffect(() => {
@@ -98,7 +100,10 @@ export default function App() {
           {col.sessions ? (
             <CollapseStrip vertical label="Chats" onExpand={() => toggle('sessions')} />
           ) : (
-            <ErrorBoundary name="sessions"><SessionList onCollapse={() => toggle('sessions')} /></ErrorBoundary>
+            <ErrorBoundary name="sessions"><SessionList width={sessW} onCollapse={() => toggle('sessions')} /></ErrorBoundary>
+          )}
+          {!col.sessions && !col.chat && (
+            <VSplitter value={sessW} min={120} max={420} onChange={setSessW} />
           )}
           {col.chat ? (
             <CollapseStrip vertical label="Chat" onExpand={() => toggle('chat')} />
