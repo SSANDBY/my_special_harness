@@ -92,10 +92,13 @@ function TermView({ hidden }: { hidden: boolean }) {
     if (ref.current!.offsetWidth > 0) fit.fit();
     term.write('Welcome to Ultimate Harness terminal\r\n');
 
-    sendWS({ type: 'term-create' });
+    // unique request id so this view only claims its own PTY —
+    // every tab shares the same socket and sees all term-created msgs
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    sendWS({ type: 'term-create', reqId });
     let myId = '';
     const off = subscribeWS((msg) => {
-      if (msg.type === 'term-created') myId = msg.id;
+      if (msg.type === 'term-created' && msg.reqId === reqId) myId = msg.id;
       else if (msg.type === 'term-out' && msg.id === myId) term.write(msg.data);
       else if (msg.type === 'term-exit' && msg.id === myId) term.write('\r\n[process exited]\r\n');
     });

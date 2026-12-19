@@ -767,7 +767,7 @@ wss.on('connection', (ws) => {
       if (activeChatKey) deleteChat(activeChatKey);
     } else if (msg.type === 'term-create') {
       const id = createTerminal(ws);
-      ws.send(JSON.stringify({ type: 'term-created', id }));
+      ws.send(JSON.stringify({ type: 'term-created', id, reqId: msg.reqId }));
     } else if (msg.type === 'term-in') {
       terminals.get(msg.id)?.write(msg.data);
     } else if (msg.type === 'term-resize') {
