@@ -4,7 +4,7 @@ Ideas backlog. Work through one at a time; test after each.
 
 ## Agent collaboration
 
-- [ ] **Queued messages** — send while agent is busy; auto-sends when done
+- [x] **Queued messages** — send while agent is busy; auto-sends when done
 - [ ] **Inline code comments** — select code → right-click "Ask Harness about this" → sends snippet to chat
 - [ ] **Agent cursor/presence** — highlight in editor what Devin just changed
 - [ ] **Chat branches** — fork a conversation from any message
