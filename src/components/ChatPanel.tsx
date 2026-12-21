@@ -227,6 +227,23 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
     sendWS({ type: 'watch', enabled: w });
   }, []);
 
+  // "Ask Harness about this" from the editor context menu → prefill input
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (!d?.code) return;
+      const lang = d.language && d.language !== 'plaintext' ? d.language : '';
+      const safe = String(d.code).replace(/```/g, "`\u200b``");
+      const header = d.path
+        ? `About \`${d.path}\` (lines ${d.start}-${d.end}):\n\n\`\`\`${lang}\n${safe}\n\`\`\`\n\n`
+        : `About this code:\n\n\`\`\`${lang}\n${safe}\n\`\`\`\n\n`;
+      setInput((cur) => header + cur);
+      inputRef.current?.focus();
+    };
+    window.addEventListener('ide-ask-about', h);
+    return () => window.removeEventListener('ide-ask-about', h);
+  }, []);
+
   const toggleWatch = () => {
     const next = !watch;
     setWatch(next);

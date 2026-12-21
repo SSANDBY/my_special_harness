@@ -58,6 +58,28 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
   const onMount = (editor: Monaco.editor.IStandaloneCodeEditor) => {
     editorRef.current = editor;
     if (pendingLine.current) { revealLine(pendingLine.current); pendingLine.current = undefined; }
+    // right-click → "Ask Harness about this" sends the selection to chat
+    editor.addAction({
+      id: 'harness.ask-about',
+      label: 'Ask Harness about this',
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.5,
+      run: (ed) => {
+        const sel = ed.getSelection();
+        const model = ed.getModel();
+        if (!sel || sel.isEmpty() || !model) return;
+        const code = model.getValueInRange(sel);
+        if (!code || code.length > 8000) return;
+        const f = tabsRef.current.find((t) => t.path === activeRef.current);
+        window.dispatchEvent(new CustomEvent('ide-ask-about', {
+          detail: {
+            path: f?.path ?? '', code,
+            language: model.getLanguageId(),
+            start: sel.startLineNumber, end: sel.endLineNumber,
+          },
+        }));
+      },
+    });
   };
 
   const findInEditor = (replace = false) => {
