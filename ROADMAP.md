@@ -35,6 +35,8 @@ Ideas backlog. Work through one at a time; test after each.
 
 ## Done
 
+- [x] **Review panel** — pending external file changes with before/after blocks + keep/discard
+
 - [x] Multi-chat with per-chat workspaces + persistent history
 - [x] Collapsible + resizable panels (persisted)
 - [x] File explorer, git panel, Monaco editor, split view, find/replace
