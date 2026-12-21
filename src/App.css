@@ -153,6 +153,16 @@ body {
 .session-item:hover { background: #161b22; color: #e6edf3; }
 .session-item.active { background: #1f6feb26; color: #e6edf3; }
 .session-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.pin-mark { color: #d29922; font-size: 10px; flex-shrink: 0; }
+.session-pin {
+  background: none; border: none; color: #6e7681; cursor: pointer;
+  font-size: 12px; padding: 0 4px; border-radius: 5px; opacity: 0;
+  transition: opacity .12s, color .12s;
+}
+.session-pin.on { opacity: .85; color: #d29922; }
+.session-item:hover .session-pin { opacity: 1; }
+.session-pin:hover { color: #e3b341; }
 .session-del {
   background: none; border: none; color: #6e7681; cursor: pointer;
   font-size: 13px; padding: 0 4px; border-radius: 5px; opacity: 0;
