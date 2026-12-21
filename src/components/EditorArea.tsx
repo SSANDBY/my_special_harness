@@ -159,10 +159,8 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
     pendingLine.current = undefined;
   }, [workspace]);
 
-  // briefly highlight lines that changed on disk (agent/terminal edits)
-  const flashChanged = (path: string, oldText: string, newText: string) => {
-    const ranges = diffLineRanges(oldText, newText);
-    if (!ranges.length) return;
+  // apply change-highlight decorations to whichever pane shows the file
+  const applyFlash = (path: string, ranges: { start: number; end: number }[]) => {
     const targets: Monaco.editor.IStandaloneCodeEditor[] = [];
     if (activeRef.current === path && editorRef.current) targets.push(editorRef.current);
     if (rightEditorRef.current?.path === path) targets.push(rightEditorRef.current.ed);
@@ -177,6 +175,20 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
       })));
       setTimeout(() => { try { ed.deltaDecorations(decos, []); } catch { /* editor gone */ } }, 6000);
     }
+  };
+
+  // compute diff now but decorate after Monaco syncs the new content —
+  // setValue() would otherwise wipe the decorations instantly
+  const pendingFlash = useRef<{ path: string; ranges: { start: number; end: number }[] } | null>(null);
+  const flashChanged = (path: string, oldText: string, newText: string) => {
+    const ranges = diffLineRanges(oldText, newText);
+    if (!ranges.length) return;
+    pendingFlash.current = { path, ranges };
+    setTimeout(() => {
+      const pf = pendingFlash.current;
+      pendingFlash.current = null;
+      if (pf) applyFlash(pf.path, pf.ranges);
+    }, 150);
   };
 
   // reload file content when it changes on disk and isn't dirty
