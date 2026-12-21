@@ -630,6 +630,10 @@ body {
 }
 .editor-split .vsplitter { align-self: stretch; flex-shrink: 0; }
 
+/* ---------- Agent change highlight ---------- */
+.agent-changed-line { background: rgba(63, 185, 80, .10); }
+.agent-changed-gutter { border-left: 2px solid #3fb950; padding-left: 3px; }
+
 /* ---------- Queued messages ---------- */
 .queue-strip { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .queue-item {

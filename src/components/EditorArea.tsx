@@ -1,10 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
+import * as monaco from 'monaco-editor';
 import type * as Monaco from 'monaco-editor';
 import MonacoEditor from './MonacoEditor';
 import { subscribeWS, sendWS } from '../socket';
 
 interface OpenFile { path: string; content: string; dirty?: boolean }
 interface OpenRequest { path: string; line?: number; n: number }
+
+// 1-based line ranges in `b` that differ from `a` (LCS-based, capped)
+function diffLineRanges(aText: string, bText: string): { start: number; end: number }[] {
+  const a = aText.split('\n');
+  const b = bText.split('\n');
+  const n = a.length, m = b.length;
+  if ((n + 1) * (m + 1) > 4_000_000) {
+    // fallback: common prefix/suffix → single hunk
+    let p = 0;
+    while (p < n && p < m && a[p] === b[p]) p++;
+    let s = 0;
+    while (s < n - p && s < m - p && a[n - 1 - s] === b[m - 1 - s]) s++;
+    return p < m - s ? [{ start: p + 1, end: Math.max(m - s, p + 1) }] : [];
+  }
+  const w = m + 1;
+  const dp = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * w + j] = a[i] === b[j]
+        ? dp[(i + 1) * w + j + 1] + 1
+        : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+  const ranges: { start: number; end: number }[] = [];
+  let i = 0, j = 0, open = -1;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      if (open >= 0) { ranges.push({ start: open + 1, end: j }); open = -1; }
+      i++; j++;
+    } else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) {
+      if (open < 0) open = j;
+      i++;
+    } else {
+      if (open < 0) open = j;
+      j++;
+    }
+  }
+  if (open >= 0) ranges.push({ start: open + 1, end: m });
+  return ranges;
+}
 
 export default function EditorArea({ openRequest, workspace, onCollapse }: { openRequest: OpenRequest | null; workspace: string; onCollapse?: () => void }) {
   const [tabs, setTabs] = useState<OpenFile[]>([]);
@@ -14,6 +55,7 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
   const [splitPct, setSplitPct] = useState(() => Number(localStorage.getItem('splitPct')) || 50);
   const dirtyRef = useRef<Set<string>>(new Set());
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const rightEditorRef = useRef<{ ed: Monaco.editor.IStandaloneCodeEditor; path: string } | null>(null);
   const pendingLine = useRef<number | undefined>(undefined);
   const editTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
@@ -117,6 +159,26 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
     pendingLine.current = undefined;
   }, [workspace]);
 
+  // briefly highlight lines that changed on disk (agent/terminal edits)
+  const flashChanged = (path: string, oldText: string, newText: string) => {
+    const ranges = diffLineRanges(oldText, newText);
+    if (!ranges.length) return;
+    const targets: Monaco.editor.IStandaloneCodeEditor[] = [];
+    if (activeRef.current === path && editorRef.current) targets.push(editorRef.current);
+    if (rightEditorRef.current?.path === path) targets.push(rightEditorRef.current.ed);
+    for (const ed of targets) {
+      const decos = ed.deltaDecorations([], ranges.slice(0, 300).map((r) => ({
+        range: new monaco.Range(r.start, 1, r.end, 1),
+        options: {
+          isWholeLine: true,
+          className: 'agent-changed-line',
+          linesDecorationsClassName: 'agent-changed-gutter',
+        },
+      })));
+      setTimeout(() => { try { ed.deltaDecorations(decos, []); } catch { /* editor gone */ } }, 6000);
+    }
+  };
+
   // reload file content when it changes on disk and isn't dirty
   useEffect(() => subscribeWS((msg) => {
     if (msg.type !== 'file-changed') return;
@@ -134,6 +196,8 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
           }
           return;
         }
+        const old = tabsRef.current.find((x) => x.path === p)?.content;
+        if (old !== undefined && old !== j.content) flashChanged(p, old, j.content);
         setTabs((cur) => cur.map((x) => (x.path === p ? { ...x, content: j.content } : x)));
       });
       return ts;
@@ -236,6 +300,7 @@ export default function EditorArea({ openRequest, workspace, onCollapse }: { ope
                   key={rightFile.path}
                   value={rightFile.content}
                   language={langOf(rightFile.path)}
+                  onMount={(ed) => { rightEditorRef.current = { ed, path: rightFile.path }; }}
                   onChange={(v) => handleChange(rightFile, v)}
                 />
               ) : (
