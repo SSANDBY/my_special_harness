@@ -847,11 +847,39 @@ async function trackReview(absPath) {
     if (userWrites.get(rel) === content) { userWrites.delete(rel); lastContent.set(rel, content); return; }
     const prev = lastContent.get(rel);
     lastContent.set(rel, content);
-    if (prev === undefined || prev === content) return; // first sight or no real change
+    if (prev !== undefined && prev === content) return; // no real change
     const pend = pendingReviews.get(rel);
-    pendingReviews.set(rel, { path: rel, before: pend ? pend.before : prev, after: content });
+    // prev undefined → file didn't exist at baseline scan → treat as new (empty before)
+    pendingReviews.set(rel, { path: rel, before: pend ? pend.before : (prev ?? ''), after: content });
     broadcastReviews();
   } catch { /* deleted or unreadable */ }
+}
+
+// Snapshot every existing file once so the FIRST external change already
+// has a "before" to diff against (otherwise reviews only appear from the
+// second change onward).
+async function snapshotWorkspace(dir) {
+  const stack = [dir];
+  let n = 0;
+  while (stack.length && n < 3000) {
+    const d = stack.pop();
+    let ents;
+    try { ents = await fsp.readdir(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (IGNORE.has(e.name) || e.name === '.git') continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { stack.push(p); continue; }
+      if (!e.isFile()) continue;
+      n++;
+      try {
+        const st = await fsp.stat(p);
+        if (st.size > MAX_REVIEW_SIZE) continue;
+        const c = await fsp.readFile(p, 'utf8');
+        if (c.includes('\0')) continue;
+        lastContent.set(path.relative(dir, p), c);
+      } catch { /* unreadable */ }
+    }
+  }
 }
 
 function startWatcher(dir) {
@@ -868,6 +896,7 @@ function startWatcher(dir) {
     clearTimeout(reviewTimers.get(p));
     reviewTimers.set(p, setTimeout(() => { reviewTimers.delete(p); trackReview(p); }, 300));
   });
+  void snapshotWorkspace(dir);
 }
 let watcher = null;
 syncWorkspace();
