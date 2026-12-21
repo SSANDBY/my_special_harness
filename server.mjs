@@ -70,8 +70,12 @@ app.get('/api/file', async (req, res) => {
 app.put('/api/file', async (req, res) => {
   try {
     const p = safePath(req.body.path);
+    const content = req.body.content ?? '';
     await fsp.mkdir(path.dirname(p), { recursive: true });
-    await fsp.writeFile(p, req.body.content ?? '', 'utf8');
+    await fsp.writeFile(p, content, 'utf8');
+    // remember user writes so the review tracker ignores them
+    const rel = path.relative(currentWs(), p);
+    if (rel && !rel.startsWith('..')) userWrites.set(rel, content);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -304,6 +308,9 @@ function syncWorkspace() {
     watchedDir = d;
     userEdits.clear();
     reviewedFiles.clear();
+    lastContent.clear();
+    pendingReviews.clear();
+    userWrites.clear();
     startWatcher(d);
     broadcast({ type: 'workspace-changed', path: d });
   }
@@ -791,6 +798,9 @@ app.post('/api/workspace', async (req, res) => {
   } catch (e) { return res.status(400).json({ error: e.message }); }
   userEdits.clear();
   reviewedFiles.clear();
+  lastContent.clear();
+  pendingReviews.clear();
+  userWrites.clear();
   const c = activeChatKey ? chats.get(activeChatKey) : null;
   if (c) {
     c.dir = dir; // custom workspace for this chat
@@ -809,6 +819,41 @@ app.get('/api/workspace', (_req, res) => res.json({ path: currentWs() }));
 
 // ---- File watcher ----
 let gitTimer = null;
+
+// Review tracking: snapshot file contents so disk changes (agent/terminal)
+// can be reviewed and reverted. User saves via /api/file are excluded.
+const lastContent = new Map();    // rel path -> last seen content
+const pendingReviews = new Map(); // rel path -> { path, before, after }
+const userWrites = new Map();     // rel path -> content written via /api/file
+const reviewTimers = new Map();
+const MAX_REVIEW_SIZE = 200_000;
+
+function reviewsMsg() {
+  return { reviews: [...pendingReviews.values()] };
+}
+function broadcastReviews() {
+  broadcast({ type: 'reviews-changed', count: pendingReviews.size });
+}
+
+async function trackReview(absPath) {
+  const rel = path.relative(currentWs(), absPath);
+  if (!rel || rel.startsWith('..')) return;
+  try {
+    const st = await fsp.stat(absPath);
+    if (!st.isFile() || st.size > MAX_REVIEW_SIZE) return;
+    const content = await fsp.readFile(absPath, 'utf8');
+    if (content.includes('\0')) return; // binary
+    // content matches a user save → not an external change
+    if (userWrites.get(rel) === content) { userWrites.delete(rel); lastContent.set(rel, content); return; }
+    const prev = lastContent.get(rel);
+    lastContent.set(rel, content);
+    if (prev === undefined || prev === content) return; // first sight or no real change
+    const pend = pendingReviews.get(rel);
+    pendingReviews.set(rel, { path: rel, before: pend ? pend.before : prev, after: content });
+    broadcastReviews();
+  } catch { /* deleted or unreadable */ }
+}
+
 function startWatcher(dir) {
   watcher?.close();
   watcher = chokidar.watch(dir, {
@@ -816,13 +861,40 @@ function startWatcher(dir) {
     ignored: (p) => IGNORE.has(path.basename(p)) || p.includes(`${path.sep}.git${path.sep}`),
   });
   watcher.on('all', (_ev, p) => {
-    broadcast({ type: 'file-changed', path: path.relative(dir, p) });
+    const rel = path.relative(dir, p);
+    broadcast({ type: 'file-changed', path: rel });
     clearTimeout(gitTimer);
     gitTimer = setTimeout(() => broadcast({ type: 'git-changed' }), 800);
+    clearTimeout(reviewTimers.get(p));
+    reviewTimers.set(p, setTimeout(() => { reviewTimers.delete(p); trackReview(p); }, 300));
   });
 }
 let watcher = null;
 syncWorkspace();
+
+// ---- Review endpoints ----
+app.get('/api/reviews', (_req, res) => res.json(reviewsMsg()));
+app.post('/api/reviews/keep', (req, res) => {
+  pendingReviews.delete(String(req.body.path || ''));
+  broadcastReviews();
+  res.json({ ok: true, ...reviewsMsg() });
+});
+app.post('/api/reviews/discard', async (req, res) => {
+  const rel = String(req.body.path || '');
+  const r = pendingReviews.get(rel);
+  if (r) {
+    try {
+      const p = safePath(rel);
+      // mark so the watcher doesn't re-register this write as a new review
+      lastContent.set(rel, r.before);
+      userWrites.set(rel, r.before);
+      await fsp.writeFile(p, r.before, 'utf8');
+    } catch (e) { return res.status(500).json({ error: e.message }); }
+  }
+  pendingReviews.delete(rel);
+  broadcastReviews();
+  res.json({ ok: true, ...reviewsMsg() });
+});
 
 // Pre-start agent so first message is fast, then sync persisted sessions
 acp.start();

@@ -7,6 +7,7 @@ import EditorArea from './components/EditorArea';
 import TerminalPanel from './components/TerminalPanel';
 import WorkspacePicker from './components/WorkspacePicker';
 import SettingsPanel from './components/SettingsPanel';
+import ReviewPanel from './components/ReviewPanel';
 import CommandPalette from './components/CommandPalette';
 import type { Cmd } from './components/CommandPalette';
 import ErrorBoundary from './ErrorBoundary';
@@ -24,6 +25,8 @@ export default function App() {
     catch { return { chat: false, sessions: false, files: false, editor: false, term: false }; }
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewCount, setReviewCount] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatW, setChatW] = useState(() => Number(localStorage.getItem('chatW')) || 580);
   const [filesW, setFilesW] = useState(() => Number(localStorage.getItem('filesW')) || 230);
@@ -63,6 +66,7 @@ export default function App() {
     { label: 'Save current file', hint: 'Ctrl+S', run: () => window.dispatchEvent(new Event('ide-save')) },
     { label: 'Find in file', hint: 'Ctrl+F', run: () => window.dispatchEvent(new Event('ide-find')) },
     { label: 'Toggle split editor', run: () => window.dispatchEvent(new Event('ide-split')) },
+    { label: 'Review pending file changes', run: () => setReviewOpen(true) },
     { label: 'New chat', run: () => sendWS({ type: 'chat-new' }) },
     { label: 'Toggle watch mode', run: () => sendWS({ type: 'watch', enabled: !localStorage.getItem('watch') }), hint: 'via chat' },
   ];
@@ -72,7 +76,9 @@ export default function App() {
     const unsubStatus = onWSStatus(setWsConnected);
     const unsubWs = subscribeWS((msg) => {
       if (msg.type === 'workspace-changed' && msg.path) setWorkspace(msg.path);
+      if (msg.type === 'reviews-changed') setReviewCount(msg.count ?? 0);
     });
+    fetch('/api/reviews').then((r) => r.json()).then((j) => setReviewCount((j.reviews ?? []).length)).catch(() => {});
     return () => { unsubStatus(); unsubWs(); };
   }, []);
 
@@ -96,10 +102,16 @@ export default function App() {
         </button>
         {pickerOpen && <WorkspacePicker current={workspace} onPick={pickWorkspace} onClose={() => setPickerOpen(false)} />}
         <span className="topbar-right">
+          {reviewCount > 0 && (
+            <button className="review-pill" onClick={() => setReviewOpen(true)} title="Review pending file changes">
+              Review {reviewCount}
+            </button>
+          )}
           <button className="icon-btn topbar-gear" onClick={() => setSettingsOpen((v) => !v)} title="API keys & settings">⚙</button>
           <span className={`ws-dot ${wsConnected ? 'on' : 'off'}`} title={wsConnected ? 'connected' : 'reconnecting…'} />
         </span>
         {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+        {reviewOpen && <ReviewPanel onClose={() => setReviewOpen(false)} />}
         {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       </div>
       <div className="main">

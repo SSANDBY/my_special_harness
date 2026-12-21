@@ -8,7 +8,7 @@ interface OpenFile { path: string; content: string; dirty?: boolean }
 interface OpenRequest { path: string; line?: number; n: number }
 
 // 1-based line ranges in `b` that differ from `a` (LCS-based, capped)
-function diffLineRanges(aText: string, bText: string): { start: number; end: number }[] {
+export function diffLineRanges(aText: string, bText: string): { start: number; end: number }[] {
   const a = aText.split('\n');
   const b = bText.split('\n');
   const n = a.length, m = b.length;
