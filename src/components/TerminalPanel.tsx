@@ -68,6 +68,7 @@ export default function TerminalPanel({ height, workspace, onCollapse }: { heigh
 function TermView({ hidden }: { hidden: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const termRef = useRef<Terminal | null>(null);
 
   useEffect(() => {
     const term = new Terminal({
@@ -89,6 +90,7 @@ function TermView({ hidden }: { hidden: boolean }) {
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(ref.current!);
+    termRef.current = term;
     if (ref.current!.offsetWidth > 0) fit.fit();
     term.write('Welcome to Ultimate Harness terminal\r\n');
 
@@ -114,6 +116,7 @@ function TermView({ hidden }: { hidden: boolean }) {
       try { dataSub.dispose(); } catch (e) { console.warn('dataSub dispose failed', e); }
       try { ro.disconnect(); } catch (e) { console.warn('ro disconnect failed', e); }
       try { term.dispose(); } catch (e) { console.warn('term dispose failed', e); }
+      termRef.current = null;
       sendWS({ type: 'term-kill', id: myId });
     };
   }, []);
@@ -125,6 +128,13 @@ function TermView({ hidden }: { hidden: boolean }) {
     });
   }, [hidden]);
 
-  return <div ref={ref} className="term-view" style={{ display: hidden ? 'none' : 'block' }} />;
+  return (
+    <div
+      ref={ref}
+      className="term-view"
+      style={{ display: hidden ? 'none' : 'block' }}
+      onMouseDown={() => { if (!hidden) termRef.current?.focus(); }}
+    />
+  );
 }
 
