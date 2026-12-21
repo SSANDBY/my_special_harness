@@ -630,6 +630,25 @@ body {
 }
 .editor-split .vsplitter { align-self: stretch; flex-shrink: 0; }
 
+/* ---------- Queued messages ---------- */
+.queue-strip { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.queue-item {
+  display: flex; align-items: center; gap: 8px;
+  background: #0d1117; border: 1px dashed #30363d; border-radius: 8px;
+  padding: 5px 10px; font-size: 12px; color: #8b949e;
+}
+.queue-badge {
+  flex-shrink: 0; font-size: 9.5px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .5px; color: #d29922; background: #d2992222;
+  border-radius: 4px; padding: 1px 6px;
+}
+.queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-item button {
+  background: none; border: none; color: #6e7681; cursor: pointer;
+  font-size: 13px; padding: 0 4px; border-radius: 4px;
+}
+.queue-item button:hover { color: #f85149; background: #21262d; }
+
 /* ---------- Chat drop target ---------- */
 .chat-input.drag-over { outline: 2px dashed #5398ff; outline-offset: -2px; background: rgba(83,152,255,.06); }
 .chat-input.drag-over::after {

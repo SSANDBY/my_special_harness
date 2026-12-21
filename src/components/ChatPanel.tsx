@@ -71,6 +71,10 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const fileListAt = useRef(0);
   const [images, setImages] = useState<PastedImage[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [queue, setQueue] = useState<{ prompt: string; images?: PastedImage[] }[]>([]);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const runningRef = useRef(false);
   const textIdx = useRef(-1);
   const thoughtIdx = useRef(-1);
   const userTextIdx = useRef(-1);
@@ -165,6 +169,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
         const prev = prevBucket.current;
         if (nk !== prev) {
           prevBucket.current = nk ?? '__none';
+          setQueue([]);
           setItems((cur) => {
             const hadPrev = !!prev && prev !== '__none';
             if (hadPrev) histories.current.set(prev, cur);
@@ -182,7 +187,10 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
       } else if (msg.type === 'watch-state') {
         setWatch(msg.enabled);
       } else if (msg.type === 'chat-status') {
-        setRunning(msg.status === 'running');
+        const r = msg.status === 'running';
+        setRunning(r);
+        runningRef.current = r;
+        if (!r) flushRef.current();
       } else if (msg.type === 'chat-done' || msg.type === 'chat-error') {
         textIdx.current = -1;
         thoughtIdx.current = -1;
@@ -226,13 +234,31 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
     sendWS({ type: 'watch', enabled: next });
   };
 
-  const dispatch = (prompt: string, imgs?: PastedImage[]) => {
-    if (running) return;
+  const doDispatch = (prompt: string, imgs?: PastedImage[]) => {
     textIdx.current = -1;
     thoughtIdx.current = -1;
     toolIdx.current.clear();
     patch((c) => c.push({ kind: 'user', text: prompt, images: imgs?.length ? imgs : undefined }));
     sendWS({ type: 'chat', prompt, mode, images: imgs?.length ? imgs : undefined });
+  };
+
+  const dispatch = (prompt: string, imgs?: PastedImage[]) => {
+    if (runningRef.current) {
+      // agent busy — queue it, auto-sent on idle
+      setQueue((q) => [...q, { prompt, images: imgs?.length ? imgs : undefined }]);
+      return;
+    }
+    doDispatch(prompt, imgs);
+  };
+
+  const flushRef = useRef<() => void>(() => {});
+  flushRef.current = () => {
+    const q = queueRef.current;
+    if (!q.length) return;
+    const [next, ...rest] = q;
+    queueRef.current = rest;
+    setQueue(rest);
+    doDispatch(next.prompt, next.images);
   };
 
   const send = () => {
@@ -434,6 +460,17 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
             ))}
           </div>
         )}
+        {queue.length > 0 && (
+          <div className="queue-strip">
+            {queue.map((m, i) => (
+              <div key={i} className="queue-item" title={m.prompt}>
+                <span className="queue-badge">queued</span>
+                <span className="queue-text">{m.prompt}</span>
+                <button onClick={() => { const nq = queue.filter((_, j) => j !== i); queueRef.current = nq; setQueue(nq); }}>×</button>
+              </div>
+            ))}
+          </div>
+        )}
         {images.length > 0 && (
           <div className="img-strip">
             {images.map((im, i) => (
@@ -447,7 +484,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
         <textarea
           ref={inputRef}
           value={input}
-          placeholder={running ? 'Harness is working…' : 'Ask Harness to do something…  (@ to attach a file)'}
+          placeholder={running ? 'Harness is working — messages will queue…' : 'Ask Harness to do something…  (@ to attach a file)'}
           onChange={(e) => { setInput(e.target.value); detectMention(e.target); }}
           onKeyUp={(e) => detectMention(e.target as HTMLTextAreaElement)}
           onClick={(e) => detectMention(e.target as HTMLTextAreaElement)}
@@ -455,7 +492,7 @@ export default function ChatPanel({ onCollapse }: { onCollapse?: () => void }) {
           onPaste={onPaste}
           rows={2}
         />
-        <button onClick={send} disabled={running || (!input.trim() && images.length === 0)}>{running ? '…' : 'Send'}</button>
+        <button onClick={send} disabled={!input.trim() && images.length === 0}>{running && queue.length ? `+${queue.length + 1}` : running ? '…' : 'Send'}</button>
       </div>
     </div>
   );
